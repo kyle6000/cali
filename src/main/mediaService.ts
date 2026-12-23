@@ -3,20 +3,14 @@ import { createReadStream, statSync, existsSync } from 'fs'
 import { basename, extname } from 'path'
 import { Readable } from 'stream'
 import { randomUUID } from 'crypto'
-import type { MediaAsset, MediaType } from '../shared/types'
-
-const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov'])
-const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
-
-const MIME_MAP: Record<string, string> = {
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-  '.mov': 'video/quicktime',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp'
-}
+import type { ImportMediaResult, MediaAsset } from '../shared/types'
+import {
+  ALLOWED_MEDIA_EXTENSIONS,
+  GIF_EXTENSIONS,
+  MEDIA_MIME_MAP,
+  VIDEO_EXTENSIONS,
+  classifyMediaExtension
+} from '../shared/mediaConstants'
 
 /**
  * In-memory allowlist mapping safe media:// IDs to absolute local file paths.
@@ -39,6 +33,24 @@ export function registerMediaSchemePrivileged(): void {
   ])
 }
 
+export function extractLocalMediaPath(src: string): string | null {
+  if (!src.startsWith('media://file/')) return null
+  try {
+    const parsed = new URL(src)
+    const encodedPath = parsed.searchParams.get('p')
+    if (!encodedPath) return null
+    return Buffer.from(encodedPath, 'base64url').toString('utf-8')
+  } catch {
+    return null
+  }
+}
+
+export function isLocalMediaFilePresent(asset: MediaAsset): boolean {
+  if (asset.type === 'gradient') return true
+  const path = extractLocalMediaPath(asset.src)
+  return path ? existsSync(path) : false
+}
+
 /** Hydrate allowlist from previously persisted media library entries (stored with absolute file path encoded in query). */
 export function hydrateMediaAllowlist(assets: MediaAsset[]): void {
   for (const asset of assets) {
@@ -52,13 +64,20 @@ export function hydrateMediaAllowlist(assets: MediaAsset[]): void {
           const decoded = Buffer.from(encodedPath, 'base64url').toString('utf-8')
           if (existsSync(decoded)) {
             registeredFiles.set(id, decoded)
+            asset.missing = false
+          } else {
+            asset.missing = true
           }
         }
       } catch {
-        // Ignore malformed legacy entries
+        asset.missing = true
       }
     }
   }
+}
+
+export function unregisterMediaId(id: string): void {
+  registeredFiles.delete(id)
 }
 
 export function registerMediaProtocolHandler(): void {
@@ -84,7 +103,7 @@ export function registerMediaProtocolHandler(): void {
       }
 
       const ext = extname(filePath).toLowerCase()
-      const contentType = MIME_MAP[ext] ?? 'application/octet-stream'
+      const contentType = MEDIA_MIME_MAP[ext] ?? 'application/octet-stream'
       const stat = statSync(filePath)
       const fileSize = stat.size
       const rangeHeader = request.headers.get('range')
@@ -134,22 +153,22 @@ export function registerMediaProtocolHandler(): void {
   })
 }
 
-export async function importMediaFilesDialog(parentWindow: BrowserWindow | null): Promise<MediaAsset[]> {
+export async function importMediaFilesDialog(parentWindow: BrowserWindow | null): Promise<ImportMediaResult> {
   const options: Electron.OpenDialogOptions = {
-    title: 'Import Background Media',
+    title: 'Import Background Media (GIF & Video Only)',
     properties: ['openFile', 'multiSelections'],
     filters: [
       {
-        name: 'Media Files',
-        extensions: ['mp4', 'webm', 'mov', 'png', 'jpg', 'jpeg', 'webp']
+        name: 'GIF & Video Files',
+        extensions: [...ALLOWED_MEDIA_EXTENSIONS]
       },
       {
-        name: 'Video Loops',
-        extensions: ['mp4', 'webm', 'mov']
+        name: 'Video Files',
+        extensions: [...VIDEO_EXTENSIONS]
       },
       {
-        name: 'Images',
-        extensions: ['png', 'jpg', 'jpeg', 'webp']
+        name: 'Animated GIF',
+        extensions: [...GIF_EXTENSIONS]
       }
     ]
   }
@@ -159,16 +178,19 @@ export async function importMediaFilesDialog(parentWindow: BrowserWindow | null)
     : await dialog.showOpenDialog(options)
 
   if (result.canceled || result.filePaths.length === 0) {
-    return []
+    return { imported: [], rejectedFiles: [], canceled: true }
   }
 
   const imported: MediaAsset[] = []
+  const rejectedFiles: string[] = []
+
   for (const filePath of result.filePaths) {
     const ext = extname(filePath).toLowerCase()
-    let mediaType: MediaType | null = null
-    if (VIDEO_EXTS.has(ext)) mediaType = 'video'
-    else if (IMAGE_EXTS.has(ext)) mediaType = 'image'
-    if (!mediaType) continue
+    const mediaType = classifyMediaExtension(ext)
+    if (!mediaType) {
+      rejectedFiles.push(basename(filePath))
+      continue
+    }
 
     const id = `local-${randomUUID().slice(0, 8)}`
     registeredFiles.set(id, filePath)
@@ -181,12 +203,13 @@ export async function importMediaFilesDialog(parentWindow: BrowserWindow | null)
       name: rawName,
       type: mediaType,
       src,
-      loop: mediaType === 'video',
+      loop: true,
       muted: true,
-      durationLabel: mediaType === 'video' ? 'VIDEO' : 'IMAGE',
-      addedAt: new Date().toISOString()
+      durationLabel: mediaType === 'gif' ? 'GIF' : 'VIDEO',
+      addedAt: new Date().toISOString(),
+      missing: false
     })
   }
 
-  return imported
+  return { imported, rejectedFiles, canceled: false }
 }

@@ -11,11 +11,17 @@ import {
   Send,
   X,
   Film,
-  Type
+  Type,
+  MonitorOff,
+  EyeOff,
+  Eye,
+  ChevronDown,
+  ChevronRight
 } from 'lucide-react'
 import type {
   AppState,
   ClearTarget,
+  LiveState,
   OutputKey,
   StreamBgMode,
   StreamStyle
@@ -26,7 +32,10 @@ interface PreviewSidebarProps {
   state: AppState
   onToggleOutput: (key: OutputKey) => void
   onToggleFreeze: (key: OutputKey) => void
+  onSetBlackout: (key: OutputKey | 'all', blackout: boolean) => void
+  onSetHidden: (key: OutputKey | 'all', hidden: boolean) => void
   onClearLayer: (target: ClearTarget) => void
+  onStepNext: () => void
   onSetStreamStyle: (style: StreamStyle) => void
   onSetStreamBgMode: (mode: StreamBgMode) => void
   onToggleProps: () => void
@@ -38,7 +47,10 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
   state,
   onToggleOutput,
   onToggleFreeze,
+  onSetBlackout,
+  onSetHidden,
   onClearLayer,
+  onStepNext,
   onSetStreamStyle,
   onSetStreamBgMode,
   onToggleProps,
@@ -47,6 +59,7 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
 }) => {
   const [msgOpen, setMsgOpen] = useState(false)
   const [msgDraft, setMsgDraft] = useState(state.liveState.stageMessage ?? '')
+  const [nextCollapsed, setNextCollapsed] = useState(false)
 
   const handleSendMessage = (e: React.FormEvent): void => {
     e.preventDefault()
@@ -62,34 +75,83 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
     ? 'Cleared'
     : state.liveState.lyricLayer.lines[0] ?? 'None'
 
+  const anyBlackout =
+    state.outputs.main.blackout || state.outputs.stream.blackout || state.outputs.stage.blackout
+  const anyEnabled =
+    state.outputs.main.enabled || state.outputs.stream.enabled || state.outputs.stage.enabled
+  const anyHidden =
+    state.outputs.main.hidden || state.outputs.stream.hidden || state.outputs.stage.hidden
+
+  const nextPreview = state.liveState.nextSlidePreview
+  const nextLiveState: LiveState | null =
+    nextPreview && !nextPreview.isEndOfItem && nextPreview.lines.length > 0
+      ? {
+          ...state.liveState,
+          clearFlags: { ...state.liveState.clearFlags, slideCleared: false },
+          lyricLayer: {
+            itemId: nextPreview.itemId,
+            slideId: nextPreview.slideId,
+            lines: nextPreview.lines,
+            groupLabel: nextPreview.groupLabel,
+            groupColor: nextPreview.groupColor,
+            style: nextPreview.style,
+            triggerId: 0
+          }
+        }
+      : null
+
   const renderPreviewCard = (
     key: OutputKey,
     title: string,
     extraControls?: React.ReactNode
   ): React.ReactNode => {
     const cfg = state.outputs[key]
-    const dotClass = cfg.frozen
-      ? 'bg-amber-400'
-      : cfg.enabled
-        ? 'bg-emerald-400 shadow-[0_0_5px_rgba(52,211,153,0.8)]'
-        : 'bg-zinc-600'
+    const dotClass = cfg.blackout
+      ? 'bg-red-500 shadow-[0_0_5px_rgba(239,68,68,0.85)]'
+      : cfg.hidden
+        ? 'bg-slate-400'
+        : cfg.frozen
+          ? 'bg-amber-400'
+          : cfg.enabled
+            ? 'bg-emerald-400 shadow-[0_0_5px_rgba(52,211,153,0.8)]'
+            : 'bg-zinc-600'
 
     return (
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-1 px-0.5">
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 min-w-0">
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
             <span className="truncate text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
               {title}
             </span>
-            {cfg.frozen && (
-              <span className="rounded bg-amber-500/20 px-1 text-[8px] font-bold uppercase text-amber-300">
-                Frozen
-              </span>
-            )}
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSetBlackout(key, !cfg.blackout)}
+              title={cfg.blackout ? 'Disable black screen' : 'Black screen (instant 0ms)'}
+              className={`rounded p-0.5 transition-colors ${
+                cfg.blackout
+                  ? 'bg-red-600/30 text-red-300'
+                  : 'text-zinc-500 hover:bg-studio-panel hover:text-red-300'
+              }`}
+            >
+              <MonitorOff className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={!cfg.enabled}
+              onClick={() => onSetHidden(key, !cfg.hidden)}
+              title={cfg.hidden ? 'Show output window' : 'Hide output window'}
+              className={`rounded p-0.5 transition-colors disabled:opacity-30 ${
+                cfg.hidden
+                  ? 'bg-slate-600/40 text-slate-200'
+                  : 'text-zinc-500 hover:bg-studio-panel hover:text-zinc-200'
+              }`}
+            >
+              {cfg.hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            </button>
             <button
               type="button"
               onClick={() => onToggleFreeze(key)}
@@ -118,16 +180,6 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
             >
               <ExternalLink className="h-3 w-3" />
             </button>
-            {key === 'main' && (
-              <button
-                type="button"
-                onClick={() => onClearLayer('all')}
-                title="Clear all layers"
-                className="rounded p-0.5 text-zinc-500 hover:bg-red-500/15 hover:text-red-400 transition-colors"
-              >
-                <XCircle className="h-3 w-3" />
-              </button>
-            )}
           </div>
         </div>
 
@@ -136,10 +188,21 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
             mode={key}
             liveState={state.liveState}
             showPreviewTransparentGrid={key === 'stream'}
+            blackout={cfg.blackout}
           />
-          {cfg.frozen && (
-            <div className="pointer-events-none absolute left-1.5 top-1.5 rounded border border-amber-400/50 bg-black/75 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-amber-300">
-              Output Frozen
+          {cfg.blackout && (
+            <div className="pointer-events-none absolute left-1.5 top-1.5 rounded border border-red-500/60 bg-black/85 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-red-400">
+              Blacked Out
+            </div>
+          )}
+          {!cfg.blackout && cfg.hidden && (
+            <div className="pointer-events-none absolute left-1.5 top-1.5 rounded border border-slate-400/50 bg-black/85 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-slate-300">
+              Hidden
+            </div>
+          )}
+          {!cfg.blackout && cfg.frozen && (
+            <div className="pointer-events-none absolute right-1.5 top-1.5 rounded border border-amber-400/50 bg-black/75 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-amber-300">
+              Frozen
             </div>
           )}
         </div>
@@ -151,9 +214,65 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
 
   return (
     <aside className="flex w-[23%] min-w-[260px] max-w-[340px] shrink-0 flex-col border-l border-studio-border bg-studio-sidebar">
-      <div className="studio-scroll flex-1 space-y-3 overflow-y-auto p-2.5">
+      <div className="studio-scroll flex-1 min-h-0 space-y-2.5 overflow-y-auto p-2.5">
         {/* Preview 1: Audience / Main */}
         {renderPreviewCard('main', 'Audience / Main')}
+
+        {/* Dedicated NEXT SLIDE · AUDIENCE / MAIN preview */}
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => setNextCollapsed((c) => !c)}
+            className="flex w-full items-center justify-between px-0.5 text-left"
+          >
+            <span className="flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-wider text-indigo-300">
+              {nextCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              Next Slide · Main
+            </span>
+            <span className="flex items-center gap-1">
+              {state.outputs.main.blackout && (
+                <span className="rounded bg-red-500/20 px-1 text-[7.5px] font-bold uppercase text-red-300">
+                  Main Black
+                </span>
+              )}
+              {state.outputs.main.hidden && (
+                <span className="rounded bg-slate-600/40 px-1 text-[7.5px] font-bold uppercase text-slate-300">
+                  Main Hidden
+                </span>
+              )}
+              {nextPreview?.groupLabel && (
+                <span
+                  className="flex items-center gap-1 text-[8.5px] font-semibold text-zinc-400"
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: nextPreview.groupColor }}
+                  />
+                  {nextPreview.groupLabel}
+                  {nextPreview.slideIndex ? ` #${nextPreview.slideIndex}` : ''}
+                </span>
+              )}
+            </span>
+          </button>
+
+          {!nextCollapsed && (
+            <button
+              type="button"
+              disabled={!nextLiveState}
+              onClick={onStepNext}
+              title={nextLiveState ? 'Click to advance live to this slide' : 'No upcoming slide'}
+              className="relative aspect-video w-full overflow-hidden rounded-[5px] border-2 border-[#4E52B5]/70 bg-black text-left transition-colors hover:border-[#6B6FD6] disabled:border-studio-border disabled:cursor-default"
+            >
+              {nextLiveState ? (
+                <SlideStage mode="main" liveState={nextLiveState} instant={true} />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center bg-[#0B0B0D] text-[9.5px] font-semibold uppercase tracking-[0.14em] text-zinc-600">
+                  No Upcoming Slide
+                </div>
+              )}
+            </button>
+          )}
+        </div>
 
         {/* Preview 2: Stream / Alt Output */}
         {renderPreviewCard(
@@ -204,7 +323,6 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
 
       {/* Bottom Active Layers + Clear Rack */}
       <div className="shrink-0 space-y-2 border-t border-studio-border bg-[#131316] p-2.5">
-        {/* Active layer status chips */}
         <div className="grid grid-cols-2 gap-1.5 text-[9.5px]">
           <div className="flex items-center gap-1.5 rounded border border-studio-border bg-studio-chrome px-2 py-1 min-w-0">
             <Film className="h-3 w-3 shrink-0 text-cyan-400" />
@@ -220,7 +338,6 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
           </div>
         </div>
 
-        {/* Inline Stage Message Input */}
         {msgOpen && (
           <form onSubmit={handleSendMessage} className="flex items-center gap-1">
             <input
@@ -252,6 +369,37 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
             </button>
           </form>
         )}
+
+        {/* Global Black All / Hide All */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => onSetBlackout('all', !anyBlackout)}
+            className={`flex items-center justify-center gap-1 rounded border py-1 text-[10px] font-bold transition-colors ${
+              anyBlackout
+                ? 'border-red-500 bg-red-600/30 text-red-200 hover:bg-red-600/40'
+                : 'border-red-500/40 bg-studio-panel text-red-300 hover:bg-red-500/20'
+            }`}
+            title="Black All Outputs (Shift+F2)"
+          >
+            <MonitorOff className="h-3 w-3" />
+            {anyBlackout ? 'Unblack All' : 'Black All'}
+          </button>
+          <button
+            type="button"
+            disabled={!anyEnabled}
+            onClick={() => onSetHidden('all', !anyHidden)}
+            className={`flex items-center justify-center gap-1 rounded border py-1 text-[10px] font-semibold transition-colors disabled:opacity-35 ${
+              anyHidden
+                ? 'border-slate-400 bg-slate-600/30 text-white'
+                : 'border-studio-border bg-studio-panel text-zinc-200 hover:bg-studio-hover'
+            }`}
+            title="Hide/Show All Output Windows (Shift+F6)"
+          >
+            {anyHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            {anyHidden ? 'Show All' : 'Hide All'}
+          </button>
+        </div>
 
         {/* Quick-Control Clear Rack */}
         <div className="grid grid-cols-3 gap-1.5">

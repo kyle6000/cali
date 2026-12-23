@@ -11,7 +11,7 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   }
 }
 
@@ -115,65 +115,126 @@
   pointer-events: none;
 }
 
-/* Signature default: vibrant coral-red -> violet/indigo -> royal blue -> electric cyan */
 .bg-preset-aurora-spectrum {
-  background: linear-gradient(
-    180deg,
-    #f43f5e 0%,
-    #fb7185 12%,
-    #ef4444 26%,
-    #6366f1 54%,
-    #2563eb 74%,
-    #22d3ee 100%
-  );
+  background: linear-gradient(180deg, #f43f5e 0%, #fb7185 12%, #ef4444 26%, #6366f1 54%, #2563eb 74%, #22d3ee 100%);
 }
 
 .bg-preset-indigo-horizon {
-  background: linear-gradient(
-    180deg,
-    #1e1b4b 0%,
-    #4338ca 32%,
-    #3b82f6 65%,
-    #38bdf8 100%
-  );
+  background: linear-gradient(180deg, #1e1b4b 0%, #4338ca 32%, #3b82f6 65%, #38bdf8 100%);
 }
 
 .bg-preset-ember-glow {
-  background: linear-gradient(
-    180deg,
-    #7f1d1d 0%,
-    #dc2626 35%,
-    #f97316 70%,
-    #fbbf24 100%
-  );
+  background: linear-gradient(180deg, #7f1d1d 0%, #dc2626 35%, #f97316 70%, #fbbf24 100%);
 }
 
 .bg-preset-emerald-mist {
-  background: linear-gradient(
-    180deg,
-    #064e3b 0%,
-    #059669 38%,
-    #10b981 68%,
-    #22d3ee 100%
-  );
+  background: linear-gradient(180deg, #064e3b 0%, #059669 38%, #10b981 68%, #22d3ee 100%);
 }
 
 .bg-preset-midnight-beams {
-  background: linear-gradient(
-    180deg,
-    #09090b 0%,
-    #1e293b 35%,
-    #1d4ed8 72%,
-    #06b6d4 100%
-  );
+  background: linear-gradient(180deg, #09090b 0%, #1e293b 35%, #1d4ed8 72%, #06b6d4 100%);
 }
 
 .bg-preset-velvet-dusk {
-  background: linear-gradient(
-    180deg,
-    #3b0764 0%,
-    #7e22ce 38%,
-    #db2777 72%,
-    #fb7185 100%
-  );
+  background: linear-gradient(180deg, #3b0764 0%, #7e22ce 38%, #db2777 72%, #fb7185 100%);
+}
+
+/* --- 60fps GPU-composited Slide & Background Media Transitions --- */
+@keyframes tx-in-dissolve {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes tx-out-dissolve {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes tx-in-fade-black {
+  0%, 42% { opacity: 0; }
+  100% { opacity: 1; }
+}
+@keyframes tx-out-fade-black {
+  0% { opacity: 1; }
+  48%, 100% { opacity: 0; }
+}
+
+@keyframes tx-in-push-left {
+  from { transform: translate3d(100%, 0, 0); opacity: 1; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes tx-out-push-left {
+  from { transform: translate3d(0, 0, 0); opacity: 1; }
+  to { transform: translate3d(-100%, 0, 0); opacity: 1; }
+}
+
+@keyframes tx-in-push-right {
+  from { transform: translate3d(-100%, 0, 0); opacity: 1; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes tx-out-push-right {
+  from { transform: translate3d(0, 0, 0); opacity: 1; }
+  to { transform: translate3d(100%, 0, 0); opacity: 1; }
+}
+
+@keyframes tx-in-push-up {
+  from { transform: translate3d(0, 100%, 0); opacity: 1; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes tx-out-push-up {
+  from { transform: translate3d(0, 0, 0); opacity: 1; }
+  to { transform: translate3d(0, -100%, 0); opacity: 1; }
+}
+
+@keyframes tx-in-push-down {
+  from { transform: translate3d(0, -100%, 0); opacity: 1; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes tx-out-push-down {
+  from { transform: translate3d(0, 0, 0); opacity: 1; }
+  to { transform: translate3d(0, 100%, 0); opacity: 1; }
+}
+
+@keyframes tx-in-zoom-in {
+  from { transform: scale3d(0.9, 0.9, 1); opacity: 0; }
+  to { transform: scale3d(1, 1, 1); opacity: 1; }
+}
+@keyframes tx-out-zoom-in {
+  from { transform: scale3d(1, 1, 1); opacity: 1; }
+  to { transform: scale3d(1.08, 1.08, 1); opacity: 0; }
+}
+
+@keyframes tx-in-zoom-out {
+  from { transform: scale3d(1.1, 1.1, 1); opacity: 0; }
+  to { transform: scale3d(1, 1, 1); opacity: 1; }
+}
+@keyframes tx-out-zoom-out {
+  from { transform: scale3d(1, 1, 1); opacity: 1; }
+  to { transform: scale3d(0.92, 0.92, 1); opacity: 0; }
+}
+
+@keyframes tx-in-wipe-left {
+  from { clip-path: inset(0 0 0 100%); }
+  to { clip-path: inset(0 0 0 0); }
+}
+@keyframes tx-out-wipe-left {
+  from { opacity: 1; }
+  to { opacity: 1; }
+}
+
+@keyframes tx-in-wipe-right {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+@keyframes tx-out-wipe-right {
+  from { opacity: 1; }
+  to { opacity: 1; }
+}
+
+@keyframes tx-in-blur-fade {
+  from { opacity: 0; filter: blur(12px); transform: scale3d(1.02, 1.02, 1); }
+  to { opacity: 1; filter: blur(0px); transform: scale3d(1, 1, 1); }
+}
+@keyframes tx-out-blur-fade {
+  from { opacity: 1; filter: blur(0px); }
+  to { opacity: 0; filter: blur(10px); }
 }

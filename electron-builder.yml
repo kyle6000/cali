@@ -6,6 +6,11 @@ directories:
 files:
   - out/**/*
   - package.json
+extraResources:
+  - from: resources/bibles
+    to: bibles
+    filter:
+      - "*.json"
 asar: true
 mac:
   category: public.app-category.productivity
@@ -14,6 +19,9 @@ mac:
 win:
   target:
     - nsis
+nsis:
+  deleteAppDataOnUninstall: true
+  include: build/installer.nsh
 linux:
   target:
     - AppImage

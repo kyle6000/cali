@@ -9,10 +9,12 @@ interface OutputViewProps {
 
 /**
  * Clean, zero-chrome live output view for #/output/main, #/output/stream, and #/output/stage.
- * Honors per-output `frozen` state by holding the last un-frozen liveState frame.
+ * Emergency blackout cuts instantaneously at 0ms to pure solid #000000 (overriding frozen, chroma,
+ * transparency, transitions, and stage clock/messages).
  */
 export const OutputView: React.FC<OutputViewProps> = ({ outputKey, state }) => {
   const isFrozen = state.outputs[outputKey].frozen
+  const isBlackout = state.outputs[outputKey].blackout
   const [displayedLiveState, setDisplayedLiveState] = useState<LiveState>(state.liveState)
   const [identify, setIdentify] = useState<IdentifyPayload | null>(null)
 
@@ -32,21 +34,27 @@ export const OutputView: React.FC<OutputViewProps> = ({ outputKey, state }) => {
   }, [outputKey])
 
   const isTransparentStream =
-    outputKey === 'stream' && displayedLiveState.streamBgMode === 'transparent'
+    !isBlackout && outputKey === 'stream' && displayedLiveState.streamBgMode === 'transparent'
 
   useEffect(() => {
-    document.body.style.background = isTransparentStream
-      ? 'transparent'
-      : outputKey === 'stream' && displayedLiveState.streamBgMode === 'chroma'
-        ? '#00FF00'
-        : '#000000'
-  }, [isTransparentStream, outputKey, displayedLiveState.streamBgMode])
+    document.body.style.background = isBlackout
+      ? '#000000'
+      : isTransparentStream
+        ? 'transparent'
+        : outputKey === 'stream' && displayedLiveState.streamBgMode === 'chroma'
+          ? '#00FF00'
+          : '#000000'
+  }, [isBlackout, isTransparentStream, outputKey, displayedLiveState.streamBgMode])
+
+  if (isBlackout) {
+    return <div className="h-screen w-screen overflow-hidden bg-black" />
+  }
 
   return (
     <div
       className={`h-screen w-screen overflow-hidden ${isTransparentStream ? 'bg-transparent' : 'bg-black'}`}
     >
-      <SlideStage mode={outputKey} liveState={displayedLiveState} identify={identify} />
+      <SlideStage mode={outputKey} liveState={displayedLiveState} identify={identify} blackout={false} />
     </div>
   )
 }

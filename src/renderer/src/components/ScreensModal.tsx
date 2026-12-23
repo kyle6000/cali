@@ -1,5 +1,5 @@
 import React from 'react'
-import { Monitor, Radio, Tv, X, Scan, Power, Snowflake } from 'lucide-react'
+import { Monitor, Radio, Tv, X, Scan, Power, Snowflake, MonitorOff, Eye, EyeOff } from 'lucide-react'
 import type { AppState, OutputKey } from '@shared/types'
 
 interface ScreensModalProps {
@@ -9,6 +9,8 @@ interface ScreensModalProps {
   onToggleOutput: (key: OutputKey, enabled: boolean) => void
   onAssignDisplay: (key: OutputKey, displayId: number | null) => void
   onToggleFreeze: (key: OutputKey) => void
+  onSetBlackout: (key: OutputKey | 'all', blackout: boolean) => void
+  onSetHidden: (key: OutputKey | 'all', hidden: boolean) => void
   onToggleAlwaysOnTop: (enabled: boolean) => void
   onIdentify: () => void
 }
@@ -46,6 +48,8 @@ export const ScreensModal: React.FC<ScreensModalProps> = ({
   onToggleOutput,
   onAssignDisplay,
   onToggleFreeze,
+  onSetBlackout,
+  onSetHidden,
   onToggleAlwaysOnTop,
   onIdentify
 }) => {
@@ -57,7 +61,7 @@ export const ScreensModal: React.FC<ScreensModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-[560px] max-w-[92vw] rounded-lg border border-studio-border bg-[#16161A] shadow-2xl overflow-hidden"
+        className="w-[620px] max-w-[94vw] rounded-lg border border-studio-border bg-[#16161A] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-studio-border bg-[#111114] px-4 py-3">
@@ -107,37 +111,74 @@ export const ScreensModal: React.FC<ScreensModalProps> = ({
                   key={key}
                   className="rounded-md border border-studio-border bg-studio-panel/70 p-3 flex flex-col gap-2.5"
                 >
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div
                         className={`flex h-8 w-8 shrink-0 items-center justify-center rounded border ${
-                          cfg.enabled
-                            ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-400'
-                            : 'border-studio-border bg-studio-chrome text-zinc-400'
+                          cfg.blackout
+                            ? 'border-red-500/60 bg-red-500/15 text-red-400'
+                            : cfg.enabled
+                              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-400'
+                              : 'border-studio-border bg-studio-chrome text-zinc-400'
                         }`}
                       >
                         <Icon className="h-4 w-4" />
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
                           <span className="text-[12px] font-semibold text-white truncate">
                             {title}
                           </span>
+                          {cfg.blackout && (
+                            <span className="rounded bg-red-500/20 border border-red-500/40 px-1 py-0.5 text-[8px] font-bold uppercase text-red-300">
+                              Black
+                            </span>
+                          )}
+                          {cfg.hidden && (
+                            <span className="rounded bg-slate-600/40 border border-slate-500/40 px-1 py-0.5 text-[8px] font-bold uppercase text-slate-300">
+                              Hidden
+                            </span>
+                          )}
                           {cfg.frozen && (
-                            <span className="rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                            <span className="rounded bg-amber-500/20 border border-amber-500/40 px-1 py-0.5 text-[8px] font-bold uppercase text-amber-300">
                               Frozen
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-zinc-500 truncate">{subtitle}</p>
+                        <p className="text-[10.5px] text-zinc-500 truncate">{subtitle}</p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onSetBlackout(key, !cfg.blackout)}
+                        className={`flex items-center gap-1 rounded border px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                          cfg.blackout
+                            ? 'border-red-500/60 bg-red-600/25 text-red-200'
+                            : 'border-studio-border bg-studio-chrome text-zinc-400 hover:text-red-300'
+                        }`}
+                      >
+                        <MonitorOff className="h-3 w-3" />
+                        Black
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!cfg.enabled}
+                        onClick={() => onSetHidden(key, !cfg.hidden)}
+                        className={`flex items-center gap-1 rounded border px-2 py-1 text-[10.5px] font-medium transition-colors disabled:opacity-35 ${
+                          cfg.hidden
+                            ? 'border-slate-400 bg-slate-600/35 text-white'
+                            : 'border-studio-border bg-studio-chrome text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {cfg.hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                        {cfg.hidden ? 'Show' : 'Hide'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => onToggleFreeze(key)}
-                        className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                        className={`flex items-center gap-1 rounded border px-2 py-1 text-[10.5px] font-medium transition-colors ${
                           cfg.frozen
                             ? 'border-amber-500/60 bg-amber-500/20 text-amber-300'
                             : 'border-studio-border bg-studio-chrome text-zinc-400 hover:text-white'
@@ -145,12 +186,11 @@ export const ScreensModal: React.FC<ScreensModalProps> = ({
                         title="Freeze output frame"
                       >
                         <Snowflake className="h-3 w-3" />
-                        Freeze
                       </button>
                       <button
                         type="button"
                         onClick={() => onToggleOutput(key, !cfg.enabled)}
-                        className={`flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        className={`flex items-center gap-1 rounded border px-2.5 py-1 text-[10.5px] font-semibold transition-colors ${
                           cfg.enabled
                             ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
                             : 'border-studio-border bg-studio-chrome text-zinc-300 hover:bg-studio-hover hover:text-white'

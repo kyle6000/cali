@@ -2,6 +2,7 @@ import { BrowserWindow, screen } from 'electron'
 import { join } from 'path'
 import type { DisplayInfo, IdentifyPayload, OutputKey, StreamBgMode } from '../shared/types'
 import { IPC_CHANNELS } from '../shared/types'
+import { TOPBAR_HEIGHT } from '../shared/mediaConstants'
 
 export class WindowManager {
   private controlWindow: BrowserWindow | null = null
@@ -78,14 +79,14 @@ export class WindowManager {
       return this.controlWindow
     }
 
-    const win = new BrowserWindow({
+    const isMac = process.platform === 'darwin'
+    const windowOptions: Electron.BrowserWindowConstructorOptions = {
       width: 1440,
       height: 900,
-      minWidth: 1100,
+      minWidth: 1120,
       minHeight: 680,
       title: 'Presenter Studio',
       backgroundColor: '#111113',
-      frame: false,
       titleBarStyle: 'hidden',
       autoHideMenuBar: true,
       show: false,
@@ -96,7 +97,22 @@ export class WindowManager {
         sandbox: true,
         webSecurity: true
       }
-    })
+    }
+
+    if (isMac) {
+      windowOptions.trafficLightPosition = {
+        x: 14,
+        y: Math.round(TOPBAR_HEIGHT / 2 - 7)
+      }
+    } else {
+      windowOptions.titleBarOverlay = {
+        color: '#111113',
+        symbolColor: '#E4E4E7',
+        height: TOPBAR_HEIGHT
+      }
+    }
+
+    const win = new BrowserWindow(windowOptions)
 
     this.controlWindow = win
     this.loadRoute(win, '/control')
@@ -117,7 +133,7 @@ export class WindowManager {
   openOutputWindow(
     key: OutputKey,
     displayId: number | null,
-    options: { alwaysOnTop: boolean; streamBgMode: StreamBgMode }
+    options: { alwaysOnTop: boolean; streamBgMode: StreamBgMode; hidden?: boolean }
   ): BrowserWindow {
     const existing = this.getOutputWindow(key)
     const isTransparent = key === 'stream' && options.streamBgMode === 'transparent'
@@ -129,14 +145,14 @@ export class WindowManager {
     const useFullscreen = targetDisplay !== null && targetDisplay.id !== primaryId
 
     if (existing) {
-      // If stream transparency didn't change, just reposition/show it
       const currentTransparent = (existing as BrowserWindow & { __isTransparent?: boolean }).__isTransparent ?? false
       if (key !== 'stream' || currentTransparent === isTransparent) {
         this.applyWindowBounds(existing, key, targetDisplay, useFullscreen, options.alwaysOnTop)
-        existing.show()
+        if (!options.hidden) {
+          existing.show()
+        }
         return existing
       }
-      // Transparency must be set at creation time; recreate cleanly
       this.destroyOutputWindowSilently(key)
     }
 
@@ -193,7 +209,9 @@ export class WindowManager {
         if (useFullscreen) {
           win.setFullScreen(true)
         }
-        win.show()
+        if (!options.hidden) {
+          win.show()
+        }
         this.outputReadyCallback?.(key, win)
       }
     })
@@ -208,6 +226,23 @@ export class WindowManager {
     })
 
     return win
+  }
+
+  /**
+   * Hides or shows an existing output window via win.hide()/win.show()
+   * while preserving display assignment, fullscreen state, and bounds.
+   */
+  setOutputHidden(key: OutputKey | 'all', hidden: boolean): void {
+    const keys: OutputKey[] = key === 'all' ? ['main', 'stream', 'stage'] : [key]
+    for (const k of keys) {
+      const win = this.getOutputWindow(k)
+      if (!win) continue
+      if (hidden) {
+        win.hide()
+      } else {
+        win.showInactive()
+      }
+    }
   }
 
   private destroyOutputWindowSilently(key: OutputKey): void {
@@ -239,14 +274,15 @@ export class WindowManager {
   recreateStreamForTransparency(
     displayId: number | null,
     alwaysOnTop: boolean,
-    streamBgMode: StreamBgMode
+    streamBgMode: StreamBgMode,
+    hidden = false
   ): void {
     const existing = this.getOutputWindow('stream')
     if (!existing) return
     const currentTransparent = (existing as BrowserWindow & { __isTransparent?: boolean }).__isTransparent ?? false
     const needsTransparent = streamBgMode === 'transparent'
     if (currentTransparent !== needsTransparent) {
-      this.openOutputWindow('stream', displayId, { alwaysOnTop, streamBgMode })
+      this.openOutputWindow('stream', displayId, { alwaysOnTop, streamBgMode, hidden })
     }
   }
 

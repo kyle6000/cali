@@ -7,10 +7,15 @@ interface TopBarProps {
   state: AppState
   onModeChange: (mode: WorkspaceMode) => void
   onOpenScreens: () => void
+  onOpenTransitions: () => void
   onToggleOutput: (key: OutputKey) => void
   onClearLayer: (target: ClearTarget) => void
   onStepSlide: (dir: 'next' | 'prev') => void
   onImportMedia: () => void
+  onImportBible: () => void
+  onExportBackup: () => void
+  onImportBackup: () => void
+  onResetAllData: () => void
   onIdentify: () => void
   onToggleProps: () => void
   onAddNewItem: () => void
@@ -24,7 +29,8 @@ const WORKSPACE_MODES: Array<{ id: WorkspaceMode; label: string }> = [
   { id: 'show', label: 'Show' },
   { id: 'edit', label: 'Edit' },
   { id: 'reflow', label: 'Reflow' },
-  { id: 'media', label: 'Media' }
+  { id: 'media', label: 'Media' },
+  { id: 'bible', label: 'Bible' }
 ]
 
 const MENUS: MenuId[] = ['File', 'Edit', 'View', 'Screens', 'Live', 'Window', 'Help']
@@ -33,10 +39,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   state,
   onModeChange,
   onOpenScreens,
+  onOpenTransitions,
   onToggleOutput,
   onClearLayer,
   onStepSlide,
   onImportMedia,
+  onImportBible,
+  onExportBackup,
+  onImportBackup,
+  onResetAllData,
   onIdentify,
   onToggleProps,
   onAddNewItem,
@@ -47,6 +58,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null)
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+
+  const platform =
+    (typeof window !== 'undefined' && window.presenterAPI?.platform) || state.platform || 'win32'
+  const isMac = platform === 'darwin'
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent): void => {
@@ -66,7 +81,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const renderMenuItems = (menu: MenuId): React.ReactNode => {
     const itemCls =
       'w-full flex items-center justify-between px-3 py-1.5 text-left text-[11px] text-zinc-200 hover:bg-studio-active hover:text-white transition-colors'
-    const hintCls = 'text-[10px] text-zinc-500 ml-6'
+    const hintCls = 'text-[10px] text-zinc-500 ml-5'
 
     switch (menu) {
       case 'File':
@@ -78,6 +93,24 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
             <button type="button" className={itemCls} onClick={() => runAndClose(onImportMedia)}>
               <span>Import Background Media…</span>
+            </button>
+            <button type="button" className={itemCls} onClick={() => runAndClose(onImportBible)}>
+              <span>Import Bible Translation…</span>
+            </button>
+            <div className="my-1 border-t border-studio-border" />
+            <button type="button" className={itemCls} onClick={() => runAndClose(onExportBackup)}>
+              <span>Export Backup (JSON)…</span>
+            </button>
+            <button type="button" className={itemCls} onClick={() => runAndClose(onImportBackup)}>
+              <span>Import Backup (JSON)…</span>
+            </button>
+            <div className="my-1 border-t border-studio-border" />
+            <button
+              type="button"
+              className="w-full flex items-center justify-between px-3 py-1.5 text-left text-[11px] text-red-400 hover:bg-red-600 hover:text-white transition-colors"
+              onClick={() => runAndClose(onResetAllData)}
+            >
+              <span>Reset App Data…</span>
             </button>
             <div className="my-1 border-t border-studio-border" />
             <button
@@ -182,6 +215,9 @@ export const TopBar: React.FC<TopBarProps> = ({
               <span className={hintCls}>←</span>
             </button>
             <div className="my-1 border-t border-studio-border" />
+            <button type="button" className={itemCls} onClick={() => runAndClose(onOpenTransitions)}>
+              <span>Transitions…</span>
+            </button>
             <button type="button" className={itemCls} onClick={() => runAndClose(onToggleProps)}>
               <span>{state.liveState.propsVisible ? 'Hide' : 'Show'} Props Overlay</span>
             </button>
@@ -229,30 +265,23 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <>
-      <header className="app-drag flex h-[38px] shrink-0 items-center justify-between border-b border-studio-border bg-studio-chrome px-2.5 text-[11px] z-30">
-        {/* Left: Window chrome dots + Brand + Menu strip */}
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="app-no-drag flex items-center gap-1.5 pl-0.5">
-            <button
-              type="button"
-              onClick={() => onWindowControl('close')}
-              className="h-2.5 w-2.5 rounded-full bg-[#FF5F57] hover:brightness-110"
-              title="Close"
-            />
-            <button
-              type="button"
-              onClick={() => onWindowControl('minimize')}
-              className="h-2.5 w-2.5 rounded-full bg-[#FEBC2E] hover:brightness-110"
-              title="Minimize"
-            />
-            <button
-              type="button"
-              onClick={() => onWindowControl('maximize')}
-              className="h-2.5 w-2.5 rounded-full bg-[#28C840] hover:brightness-110"
-              title="Maximize"
-            />
-          </div>
-
+      <header
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).closest('.app-no-drag')) return
+          onWindowControl('maximize')
+        }}
+        style={
+          isMac
+            ? { paddingLeft: 76, paddingRight: 12 }
+            : {
+                paddingLeft: 12,
+                paddingRight: 'max(142px, calc(100% - env(titlebar-area-width, 100%) - env(titlebar-area-x, 0px) + 8px))'
+              }
+        }
+        className="app-drag flex h-[38px] shrink-0 items-center justify-between border-b border-studio-border bg-studio-chrome text-[11px] z-30"
+      >
+        {/* Left: Brand + Menu strip (zero fake traffic lights!) */}
+        <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-1.5 text-zinc-200 shrink-0">
             <div className="flex h-4.5 w-4.5 items-center justify-center rounded bg-studio-active/90 p-0.5 text-white">
               <Layers className="h-3 w-3" strokeWidth={2} />
@@ -268,7 +297,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <button
                   type="button"
                   onClick={() => setOpenMenu((prev) => (prev === menu ? null : menu))}
-                  className={`rounded px-2 py-1 text-[11px] transition-colors ${
+                  className={`rounded px-1.5 py-1 text-[11px] transition-colors ${
                     openMenu === menu
                       ? 'bg-studio-panel text-white'
                       : 'text-zinc-400 hover:bg-studio-panel/70 hover:text-zinc-100'
@@ -277,7 +306,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   {menu}
                 </button>
                 {openMenu === menu && (
-                  <div className="absolute left-0 top-full mt-1 min-w-[205px] rounded-md border border-studio-border bg-[#19191D] py-1 shadow-xl z-50">
+                  <div className="absolute left-0 top-full mt-1 min-w-[225px] rounded-md border border-studio-border bg-[#19191D] py-1 shadow-xl z-50">
                     {renderMenuItems(menu)}
                   </div>
                 )}
@@ -286,8 +315,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
         </div>
 
-        {/* Center: Mode Pills */}
-        <div className="app-no-drag flex items-center rounded-md border border-studio-border bg-[#0C0C0E] p-0.5">
+        {/* Center: Mode Pills (Show | Edit | Reflow | Media | Bible) */}
+        <div className="app-no-drag flex items-center rounded-md border border-studio-border bg-[#0C0C0E] p-0.5 shrink-0">
           {WORKSPACE_MODES.map((m) => {
             const active = state.activeMode === m.id
             return (
@@ -295,7 +324,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 key={m.id}
                 type="button"
                 onClick={() => onModeChange(m.id)}
-                className={`rounded px-3 py-0.5 text-[11px] font-medium transition-colors ${
+                className={`rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
                   active
                     ? 'bg-studio-active text-white shadow-sm'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -308,16 +337,20 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         {/* Right: Output Status Pills + Clock + Gear */}
-        <div className="app-no-drag flex items-center gap-2 shrink-0">
+        <div className="app-no-drag flex items-center gap-1.5 shrink-0">
           <div className="flex items-center gap-1">
             {(['main', 'stream', 'stage'] as OutputKey[]).map((key) => {
               const cfg = state.outputs[key]
               const label = key === 'main' ? 'Main' : key === 'stream' ? 'Stream' : 'Stage'
-              const dotClass = cfg.frozen
-                ? 'bg-amber-400'
-                : cfg.enabled
-                  ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]'
-                  : 'bg-zinc-600'
+              const dotClass = cfg.blackout
+                ? 'bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.85)]'
+                : cfg.hidden
+                  ? 'bg-slate-400'
+                  : cfg.frozen
+                    ? 'bg-amber-400'
+                    : cfg.enabled
+                      ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]'
+                      : 'bg-zinc-600'
               return (
                 <button
                   key={key}
@@ -327,11 +360,15 @@ export const TopBar: React.FC<TopBarProps> = ({
                     e.preventDefault()
                     onOpenScreens()
                   }}
-                  title={`${label} output (${cfg.enabled ? 'Open' : 'Closed'}) — Click to toggle, right-click to configure`}
-                  className={`flex items-center gap-1.5 rounded border px-2 py-0.5 text-[10px] font-semibold tracking-wide transition-colors ${
-                    cfg.enabled
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
-                      : 'border-studio-border bg-studio-panel/60 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
+                  title={`${label} (${cfg.blackout ? 'Blacked Out' : cfg.hidden ? 'Hidden' : cfg.frozen ? 'Frozen' : cfg.enabled ? 'Open' : 'Closed'})`}
+                  className={`flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide transition-colors ${
+                    cfg.blackout
+                      ? 'border-red-500/50 bg-red-500/15 text-red-200'
+                      : cfg.hidden
+                        ? 'border-slate-500/50 bg-slate-500/15 text-slate-300'
+                        : cfg.enabled
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                          : 'border-studio-border bg-studio-panel/60 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
                   }`}
                 >
                   <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
@@ -341,7 +378,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             })}
           </div>
 
-          <span className="w-[40px] text-right text-[11px] font-medium text-zinc-300 tabular-nums">
+          <span className="w-[38px] text-right text-[11px] font-medium text-zinc-300 tabular-nums">
             {clock}
           </span>
 
@@ -362,16 +399,20 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={() => setShowShortcutsHelp(false)}
         >
           <div
-            className="w-[360px] rounded-lg border border-studio-border bg-[#16161A] p-4 shadow-2xl"
+            className="w-[400px] rounded-lg border border-studio-border bg-[#16161A] p-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-[13px] font-semibold text-white mb-3">Live Keyboard Shortcuts</h3>
-            <div className="space-y-2 text-[11px]">
+            <div className="space-y-1.5 text-[11px]">
               {[
                 ['Space / →', 'Next non-empty lyric slide'],
                 ['←', 'Previous non-empty lyric slide'],
-                ['Esc', 'Clear active lyric slide'],
-                ['F1', 'Clear All layers (media + slide)']
+                ['Esc', 'Close overlay / clear active lyric slide'],
+                ['F1', 'Clear All layers (media + slide)'],
+                ['F2 / F3 / F4', 'Toggle Black Screen (Main / Stream / Stage)'],
+                ['Shift + F2', 'Toggle Black Screen (All Outputs)'],
+                ['Shift + F6', 'Hide / Show All Output Windows'],
+                ['Ctrl+B / Cmd+B', 'Quick Bible Scripture Lookup']
               ].map(([key, desc]) => (
                 <div key={key} className="flex items-center justify-between border-b border-studio-border/60 pb-1.5">
                   <span className="text-zinc-300">{desc}</span>

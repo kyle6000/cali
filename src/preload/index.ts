@@ -1,9 +1,23 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AppState,
+  BackupPreviewResult,
+  BibleConfig,
+  BibleImportResult,
+  BibleInsertPayload,
+  BibleInsertResult,
+  BibleLookupResult,
+  BibleTranslationMeta,
+  BibleVerse,
   ClearTarget,
+  DeleteMediaResult,
   DisplayInfo,
+  ExportBackupResult,
+  GlobalTransitionConfig,
   IdentifyPayload,
+  ImportBackupParams,
+  ImportBackupResult,
+  ImportMediaResult,
   MediaAsset,
   OutputKey,
   PresenterAPI,
@@ -16,14 +30,19 @@ import type {
 import { IPC_CHANNELS } from '../shared/types'
 
 const api: PresenterAPI = {
+  platform: process.platform,
   getInitialState: () => ipcRenderer.invoke(IPC_CHANNELS.GET_INITIAL_STATE) as Promise<AppState>,
   getDisplays: () => ipcRenderer.invoke(IPC_CHANNELS.GET_DISPLAYS) as Promise<DisplayInfo[]>,
   loadServicePlans: () => ipcRenderer.invoke(IPC_CHANNELS.LOAD_SERVICE_PLANS) as Promise<ServicePlan[]>,
-  importMediaFiles: () => ipcRenderer.invoke(IPC_CHANNELS.IMPORT_MEDIA_FILES) as Promise<MediaAsset[]>,
+  importMediaFiles: () => ipcRenderer.invoke(IPC_CHANNELS.IMPORT_MEDIA_FILES) as Promise<ImportMediaResult>,
+  deleteMedia: (mediaId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DELETE_MEDIA, mediaId) as Promise<DeleteMediaResult>,
+  restoreDefaultPresets: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.RESTORE_DEFAULT_PRESETS) as Promise<AppState>,
 
-  setActivePlan: (planId: string) =>
+  setActivePlan: (planId: string | null) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_ACTIVE_PLAN, planId) as Promise<AppState>,
-  setActiveItem: (itemId: string) =>
+  setActiveItem: (itemId: string | null) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_ACTIVE_ITEM, itemId) as Promise<AppState>,
   setActiveMode: (mode: WorkspaceMode) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_ACTIVE_MODE, mode) as Promise<AppState>,
@@ -43,6 +62,10 @@ const api: PresenterAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_OUTPUT_FREEZE, outputKey) as Promise<AppState>,
   setOutputEnabled: (outputKey: OutputKey, enabled: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_OUTPUT_ENABLED, outputKey, enabled) as Promise<AppState>,
+  setOutputBlackout: (outputKey: OutputKey | 'all', blackout: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_OUTPUT_BLACKOUT, outputKey, blackout) as Promise<AppState>,
+  setOutputHidden: (outputKey: OutputKey | 'all', hidden: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_OUTPUT_HIDDEN, outputKey, hidden) as Promise<AppState>,
   assignOutputDisplay: (outputKey: OutputKey, displayId: number | null) =>
     ipcRenderer.invoke(IPC_CHANNELS.ASSIGN_OUTPUT_DISPLAY, outputKey, displayId) as Promise<AppState>,
   setAlwaysOnTop: (enabled: boolean) =>
@@ -50,9 +73,36 @@ const api: PresenterAPI = {
   identifyDisplays: () => ipcRenderer.invoke(IPC_CHANNELS.IDENTIFY_DISPLAYS) as Promise<void>,
   saveServicePlans: (plans: ServicePlan[]) =>
     ipcRenderer.invoke(IPC_CHANNELS.SAVE_SERVICE_PLANS, plans) as Promise<AppState>,
+  saveTransitionConfig: (config: GlobalTransitionConfig) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SAVE_TRANSITION_CONFIG, config) as Promise<AppState>,
   setStageMessage: (message: string | null) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_STAGE_MESSAGE, message) as Promise<AppState>,
   toggleProps: () => ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_PROPS) as Promise<AppState>,
+
+  exportBackup: () => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_BACKUP) as Promise<ExportBackupResult>,
+  previewBackupImport: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.PREVIEW_BACKUP_IMPORT) as Promise<BackupPreviewResult>,
+  applyBackupImport: (params: ImportBackupParams) =>
+    ipcRenderer.invoke(IPC_CHANNELS.APPLY_BACKUP_IMPORT, params) as Promise<ImportBackupResult>,
+  resetAllData: () => ipcRenderer.invoke(IPC_CHANNELS.RESET_ALL_DATA) as Promise<AppState>,
+
+  bibleListTranslations: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.BIBLE_LIST_TRANSLATIONS) as Promise<BibleTranslationMeta[]>,
+  bibleGetChapter: (translationId: string, bookId: number, chapter: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BIBLE_GET_CHAPTER, translationId, bookId, chapter) as Promise<BibleVerse[]>,
+  bibleLookup: (translationId: string, query: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BIBLE_LOOKUP, translationId, query) as Promise<BibleLookupResult>,
+  bibleImportTranslation: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.BIBLE_IMPORT_TRANSLATION) as Promise<BibleImportResult>,
+  bibleDeleteTranslation: (translationId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BIBLE_DELETE_TRANSLATION, translationId) as Promise<{ ok: boolean; state: AppState; error?: string }>,
+  bibleSaveConfig: (partial: Partial<BibleConfig>) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BIBLE_SAVE_CONFIG, partial) as Promise<AppState>,
+  bibleCopyText: (text: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BIBLE_COPY_TEXT, text) as Promise<{ ok: boolean }>,
+  bibleInsertToSlide: (payload: BibleInsertPayload) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BIBLE_INSERT_TO_SLIDE, payload) as Promise<BibleInsertResult>,
+
   windowControl: (action: 'minimize' | 'maximize' | 'close') => {
     ipcRenderer.send(IPC_CHANNELS.WINDOW_CONTROL, action)
   },
