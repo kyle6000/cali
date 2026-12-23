@@ -1,0 +1,179 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Transparent lyric overlay checkerboard (10px × 10px) */
+.studio-checkerboard {
+  background-color: #1c1c1f;
+  background-image:
+    linear-gradient(45deg, #252529 25%, transparent 25%),
+    linear-gradient(-45deg, #252529 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #252529 75%),
+    linear-gradient(-45deg, transparent 75%, #252529 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+/* Container queries for pixel-consistent <SlideStage /> scaling */
+.stage-container {
+  container-type: inline-size;
+}
+
+/* Compact dark studio scrollbars */
+.studio-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.studio-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.studio-scroll::-webkit-scrollbar-thumb {
+  background: #2f2f37;
+  border-radius: 9999px;
+}
+
+.studio-scroll::-webkit-scrollbar-thumb:hover {
+  background: #42424e;
+}
+
+/* Built-in animated vertical aurora / spectrum background loops */
+@keyframes auroraShimmer {
+  0%,
+  100% {
+    transform: translateX(0%) scaleX(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translateX(2.5%) scaleX(1.06);
+    opacity: 0.78;
+  }
+}
+
+@keyframes slowDrift {
+  0%,
+  100% {
+    filter: hue-rotate(0deg) saturate(1.05);
+  }
+  50% {
+    filter: hue-rotate(8deg) saturate(1.16);
+  }
+}
+
+.motion-bg-base {
+  position: relative;
+  overflow: hidden;
+  animation: slowDrift 14s ease-in-out infinite;
+}
+
+.motion-bg-base::before {
+  content: '';
+  position: absolute;
+  inset: -10%;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0) 0%,
+      rgba(255, 255, 255, 0.11) 2.2%,
+      rgba(255, 255, 255, 0) 5.5%,
+      rgba(255, 255, 255, 0.06) 9%,
+      rgba(255, 255, 255, 0) 13%
+    );
+  filter: blur(8px);
+  animation: auroraShimmer 9s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.motion-bg-base::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.12), transparent 55%),
+    radial-gradient(circle at 50% 100%, rgba(0, 0, 0, 0.2), transparent 60%);
+  pointer-events: none;
+}
+
+/* Signature default: vibrant coral-red -> violet/indigo -> royal blue -> electric cyan */
+.bg-preset-aurora-spectrum {
+  background: linear-gradient(
+    180deg,
+    #f43f5e 0%,
+    #fb7185 12%,
+    #ef4444 26%,
+    #6366f1 54%,
+    #2563eb 74%,
+    #22d3ee 100%
+  );
+}
+
+.bg-preset-indigo-horizon {
+  background: linear-gradient(
+    180deg,
+    #1e1b4b 0%,
+    #4338ca 32%,
+    #3b82f6 65%,
+    #38bdf8 100%
+  );
+}
+
+.bg-preset-ember-glow {
+  background: linear-gradient(
+    180deg,
+    #7f1d1d 0%,
+    #dc2626 35%,
+    #f97316 70%,
+    #fbbf24 100%
+  );
+}
+
+.bg-preset-emerald-mist {
+  background: linear-gradient(
+    180deg,
+    #064e3b 0%,
+    #059669 38%,
+    #10b981 68%,
+    #22d3ee 100%
+  );
+}
+
+.bg-preset-midnight-beams {
+  background: linear-gradient(
+    180deg,
+    #09090b 0%,
+    #1e293b 35%,
+    #1d4ed8 72%,
+    #06b6d4 100%
+  );
+}
+
+.bg-preset-velvet-dusk {
+  background: linear-gradient(
+    180deg,
+    #3b0764 0%,
+    #7e22ce 38%,
+    #db2777 72%,
+    #fb7185 100%
+  );
+}
