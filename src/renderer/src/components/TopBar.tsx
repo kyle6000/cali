@@ -12,6 +12,8 @@ interface TopBarProps {
   onClearLayer: (target: ClearTarget) => void
   onStepSlide: (dir: 'next' | 'prev') => void
   onImportMedia: () => void
+  onImportImageSlides: () => void
+  onImportPresentation: () => void
   onImportBible: () => void
   onExportBackup: () => void
   onImportBackup: () => void
@@ -44,6 +46,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onClearLayer,
   onStepSlide,
   onImportMedia,
+  onImportImageSlides,
+  onImportPresentation,
   onImportBible,
   onExportBackup,
   onImportBackup,
@@ -93,6 +97,12 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
             <button type="button" className={itemCls} onClick={() => runAndClose(onImportMedia)}>
               <span>Import Background Media…</span>
+            </button>
+            <button type="button" className={itemCls} onClick={() => runAndClose(onImportImageSlides)}>
+              <span>Import Image Slide(s)…</span>
+            </button>
+            <button type="button" className={itemCls} onClick={() => runAndClose(onImportPresentation)}>
+              <span>Import PowerPoint (.pptx / .ppt)…</span>
             </button>
             <button type="button" className={itemCls} onClick={() => runAndClose(onImportBible)}>
               <span>Import Bible Translation…</span>

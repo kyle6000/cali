@@ -230,4 +230,16 @@ export function wipeAllPersistedFilesSync(): void {
   if (existsSync(biblesDir)) {
     rmSync(biblesDir, { recursive: true, force: true })
   }
+  const slideAssetsDir = join(dir, 'slide-assets')
+  if (existsSync(slideAssetsDir)) {
+    rmSync(slideAssetsDir, { recursive: true, force: true })
+  }
+  const importedPresentationsDir = join(dir, 'imported-presentations')
+  if (existsSync(importedPresentationsDir)) {
+    rmSync(importedPresentationsDir, { recursive: true, force: true })
+  }
+  const mediaCacheDir = join(dir, 'media-cache')
+  if (existsSync(mediaCacheDir)) {
+    rmSync(mediaCacheDir, { recursive: true, force: true })
+  }
 }

@@ -13,14 +13,21 @@ import type {
   GlobalTransitionConfig,
   ImportBackupParams,
   ImportBackupResult,
+  ImportPresentationParams,
+  ImportPresentationResult,
   MediaAsset,
   OutputKey,
   PresenterBackupFile,
+  ReplaceSlideImageParams,
+  ReplaceSlideImageResult,
   ServiceItem,
   ServicePlan,
+  Slide,
   StepDirection,
   StreamBgMode,
   StreamStyle,
+  TranscodeMediaResult,
+  VideoAudioState,
   WorkspaceMode
 } from '../shared/types'
 import { DEFAULT_SLIDE_STYLE, IPC_CHANNELS } from '../shared/types'
@@ -31,6 +38,7 @@ import {
   computeNextSlidePreview,
   createEmptyLiveState,
   createInitialAppState,
+  isPresentableSlide,
   normalizeServicePlan,
   normalizeSlideStyle
 } from '../shared/defaultData'
@@ -56,9 +64,11 @@ import {
   writeFileAtomicAbs
 } from './store'
 import {
+  deleteTranscodedCacheFile,
   hydrateMediaAllowlist,
   importMediaFilesDialog,
   isLocalMediaFilePresent,
+  transcodeMediaAsset,
   unregisterMediaId
 } from './mediaService'
 import {
@@ -70,6 +80,14 @@ import {
   lookupBibleQuery,
   splitVersesIntoSlides
 } from './bibleService'
+import {
+  cancelPresentationImport,
+  cleanupUnusedSlideAssets,
+  convertPresentationFile,
+  detectPresentationEngine,
+  importSlideImages,
+  isSlideAssetPresent
+} from './presentationService'
 import type { WindowManager } from './windowManager'
 
 let state: AppState
@@ -117,12 +135,141 @@ function recomputeNextPreview(): void {
     state.servicePlans,
     state.activePlanId,
     ls.lyricLayer.itemId,
-    ls.lyricLayer.slideId
+    ls.lyricLayer.slideId,
+    {
+      mediaLibrary: state.mediaLibrary,
+      currentBackgroundLayer: ls.clearFlags.mediaCleared ? null : ls.backgroundLayer
+    }
   )
   state.liveState = {
     ...ls,
     nextSlidePreview: preview,
     nextSlideLines: preview && !preview.isEndOfItem ? [...preview.lines] : []
+  }
+}
+
+/**
+ * Atomically updates BOTH lyricLayer (including imageData) AND backgroundLayer
+ * in a single memory mutation + single presenter:state-updated broadcast.
+ * Deduplicates matching active mediaIds so videos/GIFs never restart or flicker.
+ */
+function applySlideLiveState(
+  item: ServiceItem,
+  groupLabel: string,
+  groupColor: string,
+  slide: Slide
+): void {
+  lyricTriggerSeq += 1
+  const effectiveSlideTx = resolveEffectiveTransition(
+    slide.transition,
+    state.liveState.transitionConfig.slide
+  )
+
+  const ls = state.liveState
+  let nextBgLayer = ls.backgroundLayer
+  let nextMediaCleared = ls.clearFlags.mediaCleared
+
+  const bgCfg = slide.background
+  if (bgCfg?.action === 'set' && bgCfg.mediaId) {
+    const dimOpacity =
+      typeof bgCfg.dimOpacity === 'number' ? Math.max(0, Math.min(85, Math.round(bgCfg.dimOpacity))) : 25
+    const asset = state.mediaLibrary.find((m) => m.id === bgCfg.mediaId)
+    if (asset && !asset.missing) {
+      if (!nextMediaCleared && ls.backgroundLayer.mediaId === asset.id) {
+        // Same-media deduplication: keep running smoothly without incrementing triggerId!
+        if (ls.backgroundLayer.dimOpacity !== dimOpacity) {
+          nextBgLayer = { ...ls.backgroundLayer, dimOpacity }
+        }
+      } else {
+        bgTriggerSeq += 1
+        nextBgLayer = {
+          mediaId: asset.id,
+          type: asset.type,
+          src: asset.src,
+          preset: asset.preset,
+          loop: asset.loop,
+          muted: Boolean(asset.audioMuted),
+          label: asset.name,
+          dimOpacity,
+          triggerId: bgTriggerSeq,
+          transition: bgCfg.instantSwitch
+            ? { effect: 'cut', durationMs: 0, easing: 'linear', delayMs: 0 }
+            : resolveEffectiveTransition(undefined, state.liveState.transitionConfig.media)
+        }
+        nextMediaCleared = false
+      }
+    }
+  } else if (bgCfg?.action === 'clear') {
+    bgTriggerSeq += 1
+    nextBgLayer = {
+      mediaId: null,
+      type: 'gradient',
+      src: '',
+      loop: false,
+      muted: true,
+      label: 'Cleared',
+      dimOpacity: 0,
+      triggerId: bgTriggerSeq,
+      transition: bgCfg.instantSwitch
+        ? { effect: 'cut', durationMs: 0, easing: 'linear', delayMs: 0 }
+        : resolveEffectiveTransition(undefined, state.liveState.transitionConfig.media)
+    }
+    nextMediaCleared = true
+  } else if (bgCfg?.action === 'inherit' && typeof bgCfg.dimOpacity === 'number') {
+    nextBgLayer = {
+      ...ls.backgroundLayer,
+      dimOpacity: Math.max(0, Math.min(85, Math.round(bgCfg.dimOpacity)))
+    }
+  }
+
+  const isBlank =
+    slide.kind === 'blank' || (slide.kind === 'lyric' && slide.lines.every((l) => !l.trim()))
+
+  if (isBlank) {
+    state.liveState = {
+      ...ls,
+      backgroundLayer: nextBgLayer,
+      lyricLayer: {
+        itemId: null,
+        slideId: null,
+        lines: [],
+        imageData: null,
+        style: { ...DEFAULT_SLIDE_STYLE },
+        triggerId: lyricTriggerSeq,
+        transition: effectiveSlideTx,
+        tempSlides: undefined,
+        tempIndex: undefined
+      },
+      clearFlags: {
+        ...ls.clearFlags,
+        slideCleared: true,
+        mediaCleared: nextMediaCleared
+      }
+    }
+  } else {
+    state.liveState = {
+      ...ls,
+      backgroundLayer: nextBgLayer,
+      lyricLayer: {
+        itemId: item.id,
+        slideId: slide.id,
+        lines: [...slide.lines],
+        imageData: slide.kind === 'image' ? slide.imageData ?? null : null,
+        groupLabel,
+        groupColor,
+        style: normalizeSlideStyle(slide.style),
+        triggerId: lyricTriggerSeq,
+        transition: effectiveSlideTx,
+        referenceLabel: slide.referenceLabel,
+        tempSlides: undefined,
+        tempIndex: undefined
+      },
+      clearFlags: {
+        ...ls.clearFlags,
+        slideCleared: false,
+        mediaCleared: nextMediaCleared
+      }
+    }
   }
 }
 
@@ -325,14 +472,15 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
         await saveHiddenPresetIds(state.hiddenPresetIds)
       }
     } else {
-      // Never unlink user's original source file from disk!
+      // Never unlink user's original source file from disk — remove only our cached transcode!
       unregisterMediaId(mediaId)
+      deleteTranscodedCacheFile(mediaId)
     }
 
     state.mediaLibrary = state.mediaLibrary.filter((m) => m.id !== mediaId)
     await saveMediaLibrary(state.mediaLibrary)
 
-    // Unlink any slide cues referencing deleted media
+    // Unlink any slide cues AND per-slide background attachments referencing deleted media
     let unlinkedCount = 0
     const nextPlans = state.servicePlans.map((plan) => ({
       ...plan,
@@ -344,6 +492,17 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
             if (slide.kind === 'media' && slide.mediaId === mediaId) {
               unlinkedCount += 1
               return { ...slide, mediaId: undefined, label: 'Unassigned Media' }
+            }
+            if (slide.background?.mediaId === mediaId) {
+              unlinkedCount += 1
+              return {
+                ...slide,
+                background: {
+                  ...slide.background,
+                  action: 'inherit' as const,
+                  mediaId: null
+                }
+              }
             }
             return slide
           })
@@ -391,6 +550,244 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
     return state
   })
 
+  // --- Slide Images & PowerPoint Import ---
+  ipcMain.handle(IPC_CHANNELS.DETECT_PRESENTATION_ENGINE, async () => {
+    return detectPresentationEngine()
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.IMPORT_SLIDE_IMAGES,
+    async (_event, params?: { filePaths?: string[] }) => {
+      return importSlideImages(windowManager.getControlWindow(), params?.filePaths)
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.REPLACE_SLIDE_IMAGE,
+    async (_event, params: ReplaceSlideImageParams): Promise<ReplaceSlideImageResult> => {
+      const importRes = await importSlideImages(
+        windowManager.getControlWindow(),
+        params.filePath ? [params.filePath] : undefined
+      )
+      if (importRes.canceled) {
+        return { ok: true, canceled: true }
+      }
+      const nextAsset = importRes.assets[0]
+      if (!nextAsset) {
+        return {
+          ok: false,
+          error:
+            importRes.rejectedFiles.length > 0
+              ? `Unsupported image file: ${importRes.rejectedFiles.join(', ')}`
+              : 'No image selected.'
+        }
+      }
+
+      const nextPlans = state.servicePlans.map((plan) => {
+        if (plan.id !== state.activePlanId) return plan
+        return {
+          ...plan,
+          items: plan.items.map((item) => {
+            if (item.id !== params.itemId) return item
+            return {
+              ...item,
+              groups: item.groups.map((group) => {
+                if (group.id !== params.sectionId) return group
+                return {
+                  ...group,
+                  slides: group.slides.map((slide) => {
+                    if (slide.id !== params.slideId) return slide
+                    const prev = slide.imageData
+                    return {
+                      ...slide,
+                      kind: 'image' as const,
+                      imageData: {
+                        ...nextAsset,
+                        fit: prev?.fit ?? nextAsset.fit,
+                        bgColor: prev?.bgColor ?? nextAsset.bgColor,
+                        speakerNotes: prev?.speakerNotes
+                      }
+                    }
+                  })
+                }
+              })
+            }
+          })
+        }
+      })
+
+      state.servicePlans = nextPlans
+      if (
+        state.liveState.lyricLayer.itemId === params.itemId &&
+        state.liveState.lyricLayer.slideId === params.slideId
+      ) {
+        const updated = findSlideInPlans(nextPlans, state.activePlanId, params.itemId, params.slideId)
+        if (updated) {
+          applySlideLiveState(updated.item, updated.groupLabel, updated.groupColor, updated.slide)
+        }
+      }
+      recomputeNextPreview()
+      await saveServicePlans(nextPlans)
+      cleanupUnusedSlideAssets(nextPlans, state.liveState.lyricLayer.imageData?.relativePath)
+      broadcastState()
+      return { ok: true, state, asset: nextAsset, warnings: importRes.warnings }
+    }
+  )
+
+  ipcMain.handle(IPC_CHANNELS.CANCEL_PRESENTATION_IMPORT, () => {
+    cancelPresentationImport()
+    return { ok: true }
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.IMPORT_PRESENTATION,
+    async (_event, params: ImportPresentationParams): Promise<ImportPresentationResult> => {
+      let filePath = params.filePath
+      if (!filePath) {
+        const parent = windowManager.getControlWindow()
+        const options: Electron.OpenDialogOptions = {
+          title: 'Import PowerPoint Presentation',
+          properties: ['openFile'],
+          filters: [
+            {
+              name: 'All Presentations',
+              extensions: ['pptx', 'ppt', 'ppsx', 'pps', 'pptm', 'ppsm', 'potx', 'pot', 'odp']
+            },
+            { name: 'All Files', extensions: ['*'] }
+          ]
+        }
+        const picked = parent
+          ? await dialog.showOpenDialog(parent, options)
+          : await dialog.showOpenDialog(options)
+        if (picked.canceled || picked.filePaths.length === 0) {
+          return { ok: true, canceled: true }
+        }
+        filePath = picked.filePaths[0]
+      }
+
+      const conv = await convertPresentationFile(filePath, (progress) => {
+        windowManager.broadcast(IPC_CHANNELS.PRESENTATION_IMPORT_PROGRESS, progress)
+      })
+      if (conv.canceled) {
+        return { ok: true, canceled: true }
+      }
+      if (!conv.ok || conv.slides.length === 0) {
+        return { ok: false, error: conv.error || 'Could not import presentation.' }
+      }
+
+      let workingPlans = structuredClone(state.servicePlans)
+      let plan = workingPlans.find((p) => p.id === state.activePlanId) ?? workingPlans[0] ?? null
+      if (!plan) {
+        plan = {
+          id: `plan-${Date.now()}`,
+          name: 'Service Plan',
+          dateLabel: 'Service Plan',
+          categories: [{ id: 'cat-message', name: 'Message', order: 0 }],
+          items: []
+        }
+        workingPlans = [plan]
+        state.activePlanId = plan.id
+      }
+
+      const deckBaseName = (conv.deckName ?? 'Presentation').replace(/\.(pptx|ppt|ppsx|pps)$/i, '')
+      const builtSlides: Slide[] = conv.slides.map((s, idx) => ({
+        id: `ppt-${Date.now()}-${idx}-${randomUUID().slice(0, 4)}`,
+        kind: s.kind,
+        index: idx + 1,
+        lines: s.lines,
+        imageData: s.imageData,
+        style: { ...DEFAULT_SLIDE_STYLE }
+      }))
+
+      const reindexItem = (item: ServiceItem): void => {
+        let idx = 1
+        for (const g of item.groups) {
+          for (const sl of g.slides) {
+            sl.index = idx++
+          }
+        }
+      }
+
+      let landedItemId: string | null = null
+
+      if (params.targetMode === 'new-item') {
+        let categoryId = params.targetCategoryId ?? plan.categories[0]?.id
+        if (!categoryId || !plan.categories.some((c) => c.id === categoryId)) {
+          categoryId = plan.categories[0]?.id ?? `cat-${Date.now()}`
+          if (!plan.categories.some((c) => c.id === categoryId)) {
+            plan.categories.push({ id: categoryId, name: 'Message', order: plan.categories.length })
+          }
+        }
+        const itemId = `item-${Date.now()}`
+        const newItem: ServiceItem = {
+          id: itemId,
+          title: deckBaseName,
+          section: categoryId,
+          type: 'sermon',
+          accentColor: GROUP_COLORS.scripture,
+          arrangements: ['Default'],
+          activeArrangement: 'Default',
+          groups: [
+            {
+              id: `${itemId}-g1`,
+              label: deckBaseName.toUpperCase().slice(0, 24),
+              color: GROUP_COLORS.scripture,
+              slides: builtSlides
+            }
+          ]
+        }
+        plan.items.push(newItem)
+        state.activeItemId = itemId
+        landedItemId = itemId
+      } else {
+        const targetItemId = params.targetItemId ?? state.activeItemId
+        const item = targetItemId ? plan.items.find((i) => i.id === targetItemId) : undefined
+        if (!item) {
+          return { ok: false, error: 'Target service item not found.' }
+        }
+        if (params.targetMode === 'append-section' && params.targetSectionId) {
+          const group = item.groups.find((g) => g.id === params.targetSectionId)
+          if (group) {
+            group.slides.push(...builtSlides)
+          } else {
+            item.groups.push({
+              id: `grp-${Date.now()}`,
+              label: deckBaseName.toUpperCase().slice(0, 24),
+              color: GROUP_COLORS.scripture,
+              slides: builtSlides
+            })
+          }
+        } else {
+          item.groups.push({
+            id: `grp-${Date.now()}`,
+            label: deckBaseName.toUpperCase().slice(0, 24),
+            color: GROUP_COLORS.scripture,
+            slides: builtSlides
+          })
+        }
+        reindexItem(item)
+        state.activeItemId = item.id
+        landedItemId = item.id
+      }
+
+      state.servicePlans = workingPlans
+      state.activePlanId = plan.id
+      await saveServicePlans(workingPlans)
+      recomputeNextPreview()
+      broadcastState()
+
+      return {
+        ok: true,
+        state,
+        deckName: conv.deckName,
+        engine: conv.engine,
+        slideCount: builtSlides.length,
+        warnings: conv.warnings,
+        targetItemId: landedItemId
+      }
+    }
+  )
+
   // --- Navigation / Selection ---
   ipcMain.handle(IPC_CHANNELS.SET_ACTIVE_PLAN, (_event, planId: string | null) => {
     if (planId === null) {
@@ -430,23 +827,30 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
 
   // --- Live Triggering ---
   ipcMain.handle(IPC_CHANNELS.TRIGGER_MEDIA_LAYER, (_event, mediaItem: MediaAsset) => {
+    const libAsset = state.mediaLibrary.find((m) => m.id === mediaItem.id) ?? mediaItem
     bgTriggerSeq += 1
+    const effectiveMuted = Boolean(libAsset.audioMuted)
     state.liveState = {
       ...state.liveState,
       backgroundLayer: {
-        mediaId: mediaItem.id,
-        type: mediaItem.type,
-        src: mediaItem.src,
-        preset: mediaItem.preset,
-        loop: mediaItem.loop,
-        muted: mediaItem.muted,
-        label: mediaItem.name,
+        mediaId: libAsset.id,
+        type: libAsset.type,
+        src: libAsset.src,
+        preset: libAsset.preset,
+        loop: libAsset.loop,
+        muted: effectiveMuted,
+        label: libAsset.name,
         triggerId: bgTriggerSeq,
         transition: resolveEffectiveTransition(undefined, state.liveState.transitionConfig.media)
       },
+      videoAudio: {
+        ...state.liveState.videoAudio,
+        paused: false
+      },
       clearFlags: {
         ...state.liveState.clearFlags,
-        mediaCleared: false
+        mediaCleared: false,
+        audioCleared: effectiveMuted ? true : state.liveState.videoAudio.muted
       }
     }
     bumpRevision()
@@ -460,47 +864,7 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
       const found = findSlideInPlans(state.servicePlans, state.activePlanId, itemId, slideId)
       if (!found) return state
 
-      lyricTriggerSeq += 1
-      const effectiveTransition = resolveEffectiveTransition(
-        found.slide.transition,
-        state.liveState.transitionConfig.slide
-      )
-
-      if (found.slide.kind === 'blank' || found.slide.lines.length === 0) {
-        state.liveState = {
-          ...state.liveState,
-          lyricLayer: {
-            itemId: null,
-            slideId: null,
-            lines: [],
-            style: { ...DEFAULT_SLIDE_STYLE },
-            triggerId: lyricTriggerSeq,
-            transition: effectiveTransition,
-            tempSlides: undefined,
-            tempIndex: undefined
-          },
-          clearFlags: { ...state.liveState.clearFlags, slideCleared: true }
-        }
-      } else {
-        state.liveState = {
-          ...state.liveState,
-          lyricLayer: {
-            itemId,
-            slideId,
-            lines: [...found.slide.lines],
-            groupLabel: found.groupLabel,
-            groupColor: found.groupColor,
-            style: normalizeSlideStyle(found.slide.style),
-            triggerId: lyricTriggerSeq,
-            transition: effectiveTransition,
-            referenceLabel: found.slide.referenceLabel,
-            tempSlides: undefined,
-            tempIndex: undefined
-          },
-          clearFlags: { ...state.liveState.clearFlags, slideCleared: false }
-        }
-      }
-
+      applySlideLiveState(found.item, found.groupLabel, found.groupColor, found.slide)
       recomputeNextPreview()
       bumpRevision()
       broadcastState()
@@ -577,6 +941,7 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
       state.liveState = {
         ...ls,
         backgroundLayer: { ...ls.backgroundLayer, muted: true },
+        videoAudio: { ...ls.videoAudio, muted: true },
         clearFlags: { ...ls.clearFlags, audioCleared: true }
       }
     }
@@ -622,48 +987,26 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
     const item = plan.items.find((i) => i.id === activeItemId)
     if (!item) return state
 
-    const lyricSlides = item.groups.flatMap((g) =>
-      g.slides
-        .filter((s) => s.kind === 'lyric' && s.lines.some((l) => l.trim().length > 0))
-        .map((s) => ({ slide: s, group: g }))
+    const presentableSlides = item.groups.flatMap((g) =>
+      g.slides.filter((s) => isPresentableSlide(s)).map((s) => ({ slide: s, group: g }))
     )
-    if (lyricSlides.length === 0) return state
+    if (presentableSlides.length === 0) return state
 
-    const currentIndex = lyricSlides.findIndex(
+    const currentIndex = presentableSlides.findIndex(
       (entry) => entry.slide.id === state.liveState.lyricLayer.slideId
     )
     let nextIndex: number
     if (currentIndex === -1) {
-      nextIndex = direction === 'next' ? 0 : lyricSlides.length - 1
+      nextIndex = direction === 'next' ? 0 : presentableSlides.length - 1
     } else {
       nextIndex =
         direction === 'next'
-          ? Math.min(lyricSlides.length - 1, currentIndex + 1)
+          ? Math.min(presentableSlides.length - 1, currentIndex + 1)
           : Math.max(0, currentIndex - 1)
     }
 
-    const chosen = lyricSlides[nextIndex]
-    lyricTriggerSeq += 1
-    state.liveState = {
-      ...state.liveState,
-      lyricLayer: {
-        itemId: item.id,
-        slideId: chosen.slide.id,
-        lines: [...chosen.slide.lines],
-        groupLabel: chosen.group.label,
-        groupColor: chosen.group.color,
-        style: normalizeSlideStyle(chosen.slide.style),
-        triggerId: lyricTriggerSeq,
-        transition: resolveEffectiveTransition(
-          chosen.slide.transition,
-          state.liveState.transitionConfig.slide
-        ),
-        referenceLabel: chosen.slide.referenceLabel,
-        tempSlides: undefined,
-        tempIndex: undefined
-      },
-      clearFlags: { ...state.liveState.clearFlags, slideCleared: false }
-    }
+    const chosen = presentableSlides[nextIndex]
+    applySlideLiveState(item, chosen.group.label, chosen.group.color, chosen.slide)
     recomputeNextPreview()
     bumpRevision()
     broadcastState()
@@ -830,6 +1173,7 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
             itemId: null,
             slideId: null,
             lines: [],
+            imageData: null,
             style: { ...DEFAULT_SLIDE_STYLE },
             triggerId: lyricTriggerSeq,
             transition: { ...state.liveState.transitionConfig.slide }
@@ -837,11 +1181,18 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
           clearFlags: { ...state.liveState.clearFlags, slideCleared: true }
         }
       } else {
+        const bgCfg = updatedSlide.slide.background
+        const nextBgLayer =
+          bgCfg && typeof bgCfg.dimOpacity === 'number'
+            ? { ...state.liveState.backgroundLayer, dimOpacity: Math.max(0, Math.min(85, bgCfg.dimOpacity)) }
+            : state.liveState.backgroundLayer
         state.liveState = {
           ...state.liveState,
+          backgroundLayer: nextBgLayer,
           lyricLayer: {
             ...state.liveState.lyricLayer,
             lines: [...updatedSlide.slide.lines],
+            imageData: updatedSlide.slide.kind === 'image' ? updatedSlide.slide.imageData ?? null : null,
             groupLabel: updatedSlide.groupLabel,
             groupColor: updatedSlide.groupColor,
             style: normalizeSlideStyle(updatedSlide.slide.style),
@@ -857,6 +1208,7 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
 
     recomputeNextPreview()
     await saveServicePlans(normalized)
+    cleanupUnusedSlideAssets(normalized, state.liveState.lyricLayer.imageData?.relativePath)
     broadcastState()
     return state
   })
@@ -892,6 +1244,88 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
     broadcastState()
     return state
   })
+
+  // --- Video Audio Controls & Codec Transcoding ---
+  ipcMain.handle(IPC_CHANNELS.SET_VIDEO_AUDIO, (_event, partial: Partial<VideoAudioState>) => {
+    const prev = state.liveState.videoAudio
+    const nextVolume =
+      typeof partial.volume === 'number' && Number.isFinite(partial.volume)
+        ? Math.max(0, Math.min(1, partial.volume))
+        : prev.volume
+    const nextMuted = typeof partial.muted === 'boolean' ? partial.muted : prev.muted
+    const next: VideoAudioState = {
+      enabled: typeof partial.enabled === 'boolean' ? partial.enabled : prev.enabled,
+      muted: nextMuted,
+      volume: nextVolume,
+      paused: typeof partial.paused === 'boolean' ? partial.paused : prev.paused
+    }
+    state.liveState = {
+      ...state.liveState,
+      videoAudio: next,
+      clearFlags: {
+        ...state.liveState.clearFlags,
+        audioCleared: nextMuted || !next.enabled
+      }
+    }
+    bumpRevision()
+    broadcastState()
+    return state
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.SET_MEDIA_AUDIO_MUTED,
+    async (_event, mediaId: string, audioMuted: boolean) => {
+      state.mediaLibrary = state.mediaLibrary.map((m) =>
+        m.id === mediaId ? { ...m, audioMuted } : m
+      )
+      await saveMediaLibrary(state.mediaLibrary)
+      if (state.liveState.backgroundLayer.mediaId === mediaId) {
+        state.liveState = {
+          ...state.liveState,
+          backgroundLayer: {
+            ...state.liveState.backgroundLayer,
+            muted: audioMuted
+          }
+        }
+        bumpRevision()
+      }
+      broadcastState()
+      return state
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.TRANSCODE_MEDIA,
+    async (_event, mediaId: string): Promise<TranscodeMediaResult> => {
+      const target = state.mediaLibrary.find((m) => m.id === mediaId)
+      if (!target || target.type !== 'video') {
+        return { ok: false, error: 'Video not found in media library.' }
+      }
+      const res = await transcodeMediaAsset(target)
+      if (!res.ok || !res.asset) {
+        return { ok: false, error: res.error || 'Video conversion failed.' }
+      }
+      state.mediaLibrary = state.mediaLibrary.map((m) =>
+        m.id === mediaId ? res.asset! : m
+      )
+      await saveMediaLibrary(state.mediaLibrary)
+      if (state.liveState.backgroundLayer.mediaId === mediaId) {
+        bgTriggerSeq += 1
+        state.liveState = {
+          ...state.liveState,
+          backgroundLayer: {
+            ...state.liveState.backgroundLayer,
+            src: res.asset.src,
+            triggerId: bgTriggerSeq
+          }
+        }
+        bumpRevision()
+      }
+      recomputeNextPreview()
+      broadcastState()
+      return { ok: true, state, asset: res.asset }
+    }
+  )
 
   // --- Backup Export & Import ---
   ipcMain.handle(IPC_CHANNELS.EXPORT_BACKUP, async (): Promise<ExportBackupResult> => {
@@ -976,6 +1410,18 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
     const missingMediaCount = data.mediaLibrary.filter(
       (m) => m.type !== 'gradient' && !isLocalMediaFilePresent(m)
     ).length
+    let missingSlideAssetCount = 0
+    for (const plan of data.servicePlans) {
+      for (const item of plan.items) {
+        for (const group of item.groups) {
+          for (const slide of group.slides) {
+            if (slide.imageData?.relativePath && !isSlideAssetPresent(slide.imageData.relativePath)) {
+              missingSlideAssetCount += 1
+            }
+          }
+        }
+      }
+    }
 
     return {
       ok: true,
@@ -989,6 +1435,7 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
         itemCount,
         mediaCount: data.mediaLibrary.length,
         missingMediaCount,
+        missingSlideAssetCount,
         includesDisplayConfig: Boolean(data.displayConfig),
         includesTransitionConfig: Boolean(data.transitionConfig),
         includesBibleConfig: Boolean(data.bibleConfig)
@@ -1126,7 +1573,15 @@ export function initializeStateAndIpc(windowManager: WindowManager): void {
                 slides: g.slides.map((s) => ({
                   ...s,
                   id: `${itemId}-s-${randomUUID().slice(0, 5)}`,
-                  mediaId: s.mediaId ? mediaIdRemap.get(s.mediaId) ?? s.mediaId : undefined
+                  mediaId: s.mediaId ? mediaIdRemap.get(s.mediaId) ?? s.mediaId : undefined,
+                  background: s.background
+                    ? {
+                        ...s.background,
+                        mediaId: s.background.mediaId
+                          ? mediaIdRemap.get(s.background.mediaId) ?? s.background.mediaId
+                          : null
+                      }
+                    : undefined
                 }))
               }))
             }

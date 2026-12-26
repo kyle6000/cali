@@ -1,5 +1,6 @@
 import type {
   AppState,
+  BackgroundLayerState,
   BibleConfig,
   BibleTranslationMeta,
   DisplayInfo,
@@ -8,6 +9,7 @@ import type {
   MediaAsset,
   NextSlidePreview,
   ServicePlan,
+  Slide,
   SlideTextStyle
 } from './types'
 import { DEFAULT_SLIDE_STYLE } from './types'
@@ -178,6 +180,12 @@ export function createEmptyLiveState(
       slideCleared: true,
       audioCleared: true
     },
+    videoAudio: {
+      enabled: true,
+      muted: false,
+      volume: 0.85,
+      paused: false
+    },
     revision: 0
   }
 }
@@ -219,40 +227,131 @@ export function createInitialAppState(
   }
 }
 
+export function resolveSlideBackgroundLayer(
+  slide: Slide,
+  mediaLibrary: MediaAsset[],
+  fallbackBg: BackgroundLayerState | null
+): { layer: BackgroundLayerState | null; label?: string } {
+  const bgCfg = slide.background
+  if (!bgCfg || bgCfg.action === 'inherit') {
+    if (!fallbackBg) return { layer: null }
+    const dim =
+      typeof bgCfg?.dimOpacity === 'number'
+        ? Math.max(0, Math.min(85, bgCfg.dimOpacity))
+        : fallbackBg.dimOpacity
+    return {
+      layer: { ...fallbackBg, dimOpacity: dim },
+      label: fallbackBg.label
+    }
+  }
+  if (bgCfg.action === 'clear') {
+    return { layer: null, label: 'No BG' }
+  }
+  if (bgCfg.action === 'set' && bgCfg.mediaId) {
+    const asset = mediaLibrary.find((m) => m.id === bgCfg.mediaId)
+    const dimOpacity =
+      typeof bgCfg.dimOpacity === 'number' ? Math.max(0, Math.min(85, bgCfg.dimOpacity)) : 25
+    if (!asset) {
+      return { layer: null, label: 'Missing media' }
+    }
+    return {
+      layer: {
+        mediaId: asset.id,
+        type: asset.type,
+        src: asset.src,
+        preset: asset.preset,
+        loop: asset.loop,
+        muted: asset.muted,
+        label: asset.name,
+        dimOpacity,
+        triggerId: 0
+      },
+      label: asset.name
+    }
+  }
+  return { layer: fallbackBg }
+}
+
+export function isPresentableSlide(slide: Slide): boolean {
+  if (slide.kind === 'image') return Boolean(slide.imageData)
+  if (slide.kind === 'lyric') return slide.lines.some((l) => l.trim().length > 0)
+  return false
+}
+
 export function computeNextSlidePreview(
   plans: ServicePlan[],
   activePlanId: string | null,
   itemId: string | null,
-  currentSlideId: string | null
+  currentSlideId: string | null,
+  options?: {
+    mediaLibrary?: MediaAsset[]
+    currentBackgroundLayer?: BackgroundLayerState | null
+  }
 ): NextSlidePreview | null {
   if (!activePlanId || !itemId || !currentSlideId) return null
   const plan = plans.find((p) => p.id === activePlanId)
   const item = plan?.items.find((i) => i.id === itemId)
   if (!item) return null
 
-  const lyricSlides = item.groups.flatMap((g) =>
-    g.slides
-      .filter((s) => s.kind === 'lyric' && s.lines.some((l) => l.trim().length > 0))
-      .map((s) => ({ slide: s, group: g }))
-  )
+  const allSlides = item.groups.flatMap((g) => g.slides.map((s) => ({ slide: s, group: g })))
+  const presentableIndices: number[] = []
+  allSlides.forEach((entry, idx) => {
+    if (isPresentableSlide(entry.slide)) {
+      presentableIndices.push(idx)
+    }
+  })
 
-  const currentIdx = lyricSlides.findIndex((entry) => entry.slide.id === currentSlideId)
-  if (currentIdx === -1) return null
-  if (currentIdx + 1 >= lyricSlides.length) {
+  const currentAllIdx = allSlides.findIndex((entry) => entry.slide.id === currentSlideId)
+  if (currentAllIdx === -1) return null
+
+  const nextAllIdx = presentableIndices.find((idx) => idx > currentAllIdx)
+  if (nextAllIdx === undefined) {
     return {
       itemId: item.id,
       slideId: null,
       lines: [],
+      imageData: null,
+      backgroundLayer: null,
       style: { ...DEFAULT_SLIDE_STYLE },
       isEndOfItem: true
     }
   }
 
-  const next = lyricSlides[currentIdx + 1]
+  const next = allSlides[nextAllIdx]
+  const mediaLibrary = options?.mediaLibrary ?? []
+  // Check for intervening standalone media cue slide between current and next
+  let fallbackBg: BackgroundLayerState | null = options?.currentBackgroundLayer ?? null
+  for (let i = currentAllIdx + 1; i < nextAllIdx; i++) {
+    const mid = allSlides[i].slide
+    if (mid.kind === 'media' && mid.mediaId) {
+      const cueAsset = mediaLibrary.find((m) => m.id === mid.mediaId)
+      if (cueAsset) {
+        fallbackBg = {
+          mediaId: cueAsset.id,
+          type: cueAsset.type,
+          src: cueAsset.src,
+          preset: cueAsset.preset,
+          loop: cueAsset.loop,
+          muted: cueAsset.muted,
+          label: cueAsset.name,
+          dimOpacity: fallbackBg?.dimOpacity ?? 25,
+          triggerId: 0
+        }
+      }
+    }
+  }
+
+  const resolvedBg = resolveSlideBackgroundLayer(next.slide, mediaLibrary, fallbackBg)
+
   return {
     itemId: item.id,
     slideId: next.slide.id,
+    kind: next.slide.kind,
     lines: [...next.slide.lines],
+    imageData: next.slide.kind === 'image' ? next.slide.imageData ?? null : null,
+    backgroundLayer: resolvedBg.layer,
+    backgroundAction: next.slide.background?.action ?? 'inherit',
+    backgroundLabel: resolvedBg.label,
     groupLabel: next.group.label,
     groupColor: next.group.color,
     slideIndex: next.slide.index,
@@ -314,7 +413,25 @@ export function normalizeServicePlan(raw: ServicePlan): ServicePlan {
       slides: (Array.isArray(g.slides) ? g.slides : []).map((s) => ({
         ...s,
         lines: Array.isArray(s.lines) ? s.lines : [],
-        style: normalizeSlideStyle(s.style)
+        style: normalizeSlideStyle(s.style),
+        imageData: s.imageData && typeof s.imageData === 'object' ? { ...s.imageData } : undefined,
+        background:
+          s.background && typeof s.background === 'object'
+            ? {
+                action:
+                  s.background.action === 'set' ||
+                  s.background.action === 'clear' ||
+                  s.background.action === 'inherit'
+                    ? s.background.action
+                    : 'inherit',
+                mediaId: typeof s.background.mediaId === 'string' ? s.background.mediaId : null,
+                dimOpacity:
+                  typeof s.background.dimOpacity === 'number' && Number.isFinite(s.background.dimOpacity)
+                    ? Math.max(0, Math.min(85, Math.round(s.background.dimOpacity)))
+                    : undefined,
+                instantSwitch: Boolean(s.background.instantSwitch)
+              }
+            : undefined
       }))
     }))
   }))

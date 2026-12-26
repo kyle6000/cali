@@ -5,7 +5,10 @@ import {
   XCircle,
   Eraser,
   ImageOff,
+  Volume2,
   VolumeX,
+  Play,
+  Pause,
   Tag,
   MessageSquare,
   Send,
@@ -20,11 +23,13 @@ import {
 } from 'lucide-react'
 import type {
   AppState,
+  AudioLeader,
   ClearTarget,
   LiveState,
   OutputKey,
   StreamBgMode,
-  StreamStyle
+  StreamStyle,
+  VideoAudioState
 } from '@shared/types'
 import { SlideStage } from './SlideStage'
 
@@ -40,6 +45,8 @@ interface PreviewSidebarProps {
   onSetStreamBgMode: (mode: StreamBgMode) => void
   onToggleProps: () => void
   onSetStageMessage: (msg: string | null) => void
+  onSetVideoAudio: (partial: Partial<VideoAudioState>) => void
+  onTranscodeMedia: (mediaId: string) => void
   onOpenScreens: () => void
 }
 
@@ -55,6 +62,8 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
   onSetStreamBgMode,
   onToggleProps,
   onSetStageMessage,
+  onSetVideoAudio,
+  onTranscodeMedia,
   onOpenScreens
 }) => {
   const [msgOpen, setMsgOpen] = useState(false)
@@ -82,23 +91,49 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
   const anyHidden =
     state.outputs.main.hidden || state.outputs.stream.hidden || state.outputs.stage.hidden
 
+  // Strict Single-Audio-Leader rule (zero echo!)
+  const audioLeader: AudioLeader =
+    state.outputs.main.enabled && !state.outputs.main.hidden && !state.outputs.main.blackout
+      ? 'output-main'
+      : !state.outputs.main.blackout
+        ? 'control-preview'
+        : 'none'
+  const isVideoLive =
+    !state.liveState.clearFlags.mediaCleared &&
+    state.liveState.backgroundLayer.type === 'video' &&
+    Boolean(state.liveState.backgroundLayer.mediaId)
+  const va = state.liveState.videoAudio ?? { enabled: true, muted: false, volume: 0.85, paused: false }
+  const isEffectivelyMuted =
+    !va.enabled || va.muted || state.liveState.backgroundLayer.muted || state.liveState.clearFlags.audioCleared
+
   const nextPreview = state.liveState.nextSlidePreview
-  const nextLiveState: LiveState | null =
-    nextPreview && !nextPreview.isEndOfItem && nextPreview.lines.length > 0
-      ? {
-          ...state.liveState,
-          clearFlags: { ...state.liveState.clearFlags, slideCleared: false },
-          lyricLayer: {
-            itemId: nextPreview.itemId,
-            slideId: nextPreview.slideId,
-            lines: nextPreview.lines,
-            groupLabel: nextPreview.groupLabel,
-            groupColor: nextPreview.groupColor,
-            style: nextPreview.style,
-            triggerId: 0
-          }
+  const hasNextContent =
+    nextPreview && !nextPreview.isEndOfItem && (nextPreview.lines.length > 0 || Boolean(nextPreview.imageData))
+  const nextLiveState: LiveState | null = hasNextContent && nextPreview
+    ? {
+        ...state.liveState,
+        clearFlags: {
+          ...state.liveState.clearFlags,
+          slideCleared: false,
+          mediaCleared: nextPreview.backgroundAction === 'clear' || !nextPreview.backgroundLayer
+        },
+        backgroundLayer: nextPreview.backgroundLayer ?? {
+          ...state.liveState.backgroundLayer,
+          mediaId: null,
+          src: ''
+        },
+        lyricLayer: {
+          itemId: nextPreview.itemId,
+          slideId: nextPreview.slideId,
+          lines: nextPreview.lines,
+          imageData: nextPreview.imageData ?? null,
+          groupLabel: nextPreview.groupLabel,
+          groupColor: nextPreview.groupColor,
+          style: nextPreview.style,
+          triggerId: 0
         }
-      : null
+      }
+    : null
 
   const renderPreviewCard = (
     key: OutputKey,
@@ -189,6 +224,9 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
             liveState={state.liveState}
             showPreviewTransparentGrid={key === 'stream'}
             blackout={cfg.blackout}
+            isOperatorPreview={true}
+            isAudioLeader={key === 'main' && audioLeader === 'control-preview'}
+            onTranscodeMedia={onTranscodeMedia}
           />
           {cfg.blackout && (
             <div className="pointer-events-none absolute left-1.5 top-1.5 rounded border border-red-500/60 bg-black/85 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-red-400">
@@ -216,7 +254,55 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
     <aside className="flex w-[23%] min-w-[260px] max-w-[340px] shrink-0 flex-col border-l border-studio-border bg-studio-sidebar">
       <div className="studio-scroll flex-1 min-h-0 space-y-2.5 overflow-y-auto p-2.5">
         {/* Preview 1: Audience / Main */}
-        {renderPreviewCard('main', 'Audience / Main')}
+        {renderPreviewCard(
+          'main',
+          'Audience / Main',
+          isVideoLive ? (
+            <div className="flex items-center gap-1.5 rounded border border-studio-border bg-studio-chrome px-2 py-1 mt-1">
+              <button
+                type="button"
+                onClick={() => onSetVideoAudio({ paused: !va.paused })}
+                title={va.paused ? 'Play video' : 'Pause video'}
+                className="rounded p-0.5 text-zinc-200 hover:bg-studio-panel hover:text-white"
+              >
+                {va.paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetVideoAudio({ muted: !va.muted, enabled: true })}
+                title={isEffectivelyMuted ? 'Unmute video audio' : 'Mute video audio'}
+                className={`rounded p-0.5 transition-colors ${
+                  isEffectivelyMuted
+                    ? 'text-zinc-500 hover:text-white'
+                    : 'text-emerald-400 hover:text-emerald-300'
+                }`}
+              >
+                {isEffectivelyMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(va.volume * 100)}
+                onChange={(e) => onSetVideoAudio({ volume: Number(e.target.value) / 100, muted: false, enabled: true })}
+                className="flex-1 min-w-0 accent-emerald-500"
+              />
+              <span
+                className={`shrink-0 rounded px-1 py-0.5 text-[7.5px] font-bold uppercase tracking-wider ${
+                  isEffectivelyMuted
+                    ? 'bg-zinc-800 text-zinc-500'
+                    : 'bg-emerald-500/20 text-emerald-300'
+                }`}
+              >
+                {isEffectivelyMuted
+                  ? 'MUTED'
+                  : audioLeader === 'output-main'
+                    ? 'SOUND · MAIN'
+                    : 'SOUND · PREVIEW'}
+              </span>
+            </div>
+          ) : undefined
+        )}
 
         {/* Dedicated NEXT SLIDE · AUDIENCE / MAIN preview */}
         <div className="space-y-1">
@@ -264,7 +350,7 @@ export const PreviewSidebar: React.FC<PreviewSidebarProps> = ({
               className="relative aspect-video w-full overflow-hidden rounded-[5px] border-2 border-[#4E52B5]/70 bg-black text-left transition-colors hover:border-[#6B6FD6] disabled:border-studio-border disabled:cursor-default"
             >
               {nextLiveState ? (
-                <SlideStage mode="main" liveState={nextLiveState} instant={true} />
+                <SlideStage mode="main" liveState={nextLiveState} instant={true} isOperatorPreview={true} />
               ) : (
                 <div className="flex h-full w-full items-center justify-center bg-[#0B0B0D] text-[9.5px] font-semibold uppercase tracking-[0.14em] text-zinc-600">
                   No Upcoming Slide

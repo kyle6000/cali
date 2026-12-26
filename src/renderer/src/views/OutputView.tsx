@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import type { AppState, IdentifyPayload, LiveState, OutputKey } from '@shared/types'
-import { SlideStage } from '../components/SlideStage'
+import { NextMediaPreloader, SlideStage } from '../components/SlideStage'
 
 interface OutputViewProps {
   outputKey: OutputKey
@@ -50,11 +50,26 @@ export const OutputView: React.FC<OutputViewProps> = ({ outputKey, state }) => {
     return <div className="h-screen w-screen overflow-hidden bg-black" />
   }
 
+  const isAudioLeader =
+    outputKey === 'main' && !state.outputs.main.hidden && !state.outputs.main.blackout
+
   return (
     <div
       className={`h-screen w-screen overflow-hidden ${isTransparentStream ? 'bg-transparent' : 'bg-black'}`}
     >
-      <SlideStage mode={outputKey} liveState={displayedLiveState} identify={identify} blackout={false} />
+      <SlideStage
+        mode={outputKey}
+        liveState={displayedLiveState}
+        identify={identify}
+        blackout={false}
+        isAudioLeader={isAudioLeader}
+      />
+      {outputKey !== 'stage' && (
+        <NextMediaPreloader
+          nextBackgroundLayer={displayedLiveState.nextSlidePreview?.backgroundLayer}
+          nextImageData={displayedLiveState.nextSlidePreview?.imageData}
+        />
+      )}
     </div>
   )
 }

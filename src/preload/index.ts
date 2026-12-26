@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AppState,
   BackupPreviewResult,
@@ -18,13 +18,22 @@ import type {
   ImportBackupParams,
   ImportBackupResult,
   ImportMediaResult,
+  ImportPresentationParams,
+  ImportPresentationResult,
+  ImportSlideImagesResult,
   MediaAsset,
   OutputKey,
+  PresentationEngineInfo,
+  PresentationImportProgress,
   PresenterAPI,
+  ReplaceSlideImageParams,
+  ReplaceSlideImageResult,
   ServicePlan,
   StepDirection,
   StreamBgMode,
   StreamStyle,
+  TranscodeMediaResult,
+  VideoAudioState,
   WorkspaceMode
 } from '../shared/types'
 import { IPC_CHANNELS } from '../shared/types'
@@ -39,6 +48,33 @@ const api: PresenterAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.DELETE_MEDIA, mediaId) as Promise<DeleteMediaResult>,
   restoreDefaultPresets: () =>
     ipcRenderer.invoke(IPC_CHANNELS.RESTORE_DEFAULT_PRESETS) as Promise<AppState>,
+
+  importSlideImages: (params?: { filePaths?: string[] }) =>
+    ipcRenderer.invoke(IPC_CHANNELS.IMPORT_SLIDE_IMAGES, params) as Promise<ImportSlideImagesResult>,
+  replaceSlideImage: (params: ReplaceSlideImageParams) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REPLACE_SLIDE_IMAGE, params) as Promise<ReplaceSlideImageResult>,
+  importPresentation: (params: ImportPresentationParams) =>
+    ipcRenderer.invoke(IPC_CHANNELS.IMPORT_PRESENTATION, params) as Promise<ImportPresentationResult>,
+  cancelPresentationImport: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.CANCEL_PRESENTATION_IMPORT) as Promise<{ ok: boolean }>,
+  detectPresentationEngine: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.DETECT_PRESENTATION_ENGINE) as Promise<PresentationEngineInfo>,
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch {
+      return ''
+    }
+  },
+  onPresentationImportProgress: (callback: (progress: PresentationImportProgress) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: PresentationImportProgress): void => {
+      callback(progress)
+    }
+    ipcRenderer.on(IPC_CHANNELS.PRESENTATION_IMPORT_PROGRESS, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.PRESENTATION_IMPORT_PROGRESS, handler)
+    }
+  },
 
   setActivePlan: (planId: string | null) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_ACTIVE_PLAN, planId) as Promise<AppState>,
@@ -78,6 +114,12 @@ const api: PresenterAPI = {
   setStageMessage: (message: string | null) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_STAGE_MESSAGE, message) as Promise<AppState>,
   toggleProps: () => ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_PROPS) as Promise<AppState>,
+  setVideoAudio: (partial: Partial<VideoAudioState>) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_VIDEO_AUDIO, partial) as Promise<AppState>,
+  setMediaAudioMuted: (mediaId: string, audioMuted: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_MEDIA_AUDIO_MUTED, mediaId, audioMuted) as Promise<AppState>,
+  transcodeMedia: (mediaId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.TRANSCODE_MEDIA, mediaId) as Promise<TranscodeMediaResult>,
 
   exportBackup: () => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_BACKUP) as Promise<ExportBackupResult>,
   previewBackupImport: () =>

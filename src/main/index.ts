@@ -1,10 +1,35 @@
-import { app, BrowserWindow, screen } from 'electron'
-import { registerMediaProtocolHandler, registerMediaSchemePrivileged } from './mediaService'
+import { app, BrowserWindow, protocol, screen } from 'electron'
+import { registerMediaProtocolHandler } from './mediaService'
+import { registerSlideAssetProtocolHandler } from './presentationService'
 import { WindowManager } from './windowManager'
 import { initializeStateAndIpc, notifyDisplaysChanged } from './ipcHandlers'
 
-// Must be called before app 'ready' event
-registerMediaSchemePrivileged()
+// Allow unmuted video audio playback in output windows triggered from #/control
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+
+// Must be called EXACTLY ONCE before app 'ready' event
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true
+    }
+  },
+  {
+    scheme: 'slide-asset',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true
+    }
+  }
+])
 
 const windowManager = new WindowManager()
 
@@ -22,6 +47,7 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     registerMediaProtocolHandler()
+    registerSlideAssetProtocolHandler()
     initializeStateAndIpc(windowManager)
     windowManager.createControlWindow()
 

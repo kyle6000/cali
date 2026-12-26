@@ -5,7 +5,34 @@ export type StreamBgMode = 'solid' | 'chroma' | 'transparent'
 export type ClearTarget = 'all' | 'slide' | 'media' | 'audio'
 export type StepDirection = 'next' | 'prev'
 export type MediaType = 'gradient' | 'gif' | 'video'
-export type SlideKind = 'media' | 'lyric' | 'blank'
+export type SlideKind = 'media' | 'lyric' | 'blank' | 'image'
+
+export type SlideImageFit = 'contain' | 'cover'
+
+export interface SlideImageData {
+  assetId: string
+  fileName: string
+  relativePath: string
+  mimeType: string
+  fit: SlideImageFit
+  bgColor: string
+  deckId?: string
+  deckName?: string
+  slideIndex?: number
+  speakerNotes?: string
+  unsupportedCodec?: boolean
+}
+
+export type SlideBackgroundAction = 'inherit' | 'set' | 'clear'
+
+export interface SlideBackgroundConfig {
+  action: SlideBackgroundAction
+  mediaId: string | null
+  /** 0–85 (% dark scrim over BG for legibility, default: 25) */
+  dimOpacity?: number
+  /** true = 0ms cut bypass for BG; false/undefined = use active media transition */
+  instantSwitch?: boolean
+}
 export type ServiceItemType =
   | 'song'
   | 'announcement'
@@ -72,15 +99,38 @@ export interface MediaAsset {
   id: string
   name: string
   type: MediaType
-  /** For built-in gradients, this is a preset key; for local files, a media:// URL */
+  /** For built-in gradients, this is a preset key; for local files, a media://library/<id> URL */
   src: string
   preset?: string
   loop: boolean
   muted: boolean
+  /** Optional per-media sound toggle (false = play with sound when active; true = silent loop) */
+  audioMuted?: boolean
   durationLabel?: string
   addedAt?: string
-  /** Optional raw file path metadata for missing-file checks during backup/edit */
+  /** Optional raw file path metadata for missing-file checks and media://library/<id> resolution */
+  localPath?: string
+  /** Relative path under userData for auto-transcoded WebM (VP9 + Opus), e.g., "media-cache/<id>.webm" */
+  transcodedPath?: string
+  hasAudio?: boolean
   missing?: boolean
+}
+
+export interface VideoAudioState {
+  enabled: boolean
+  muted: boolean
+  /** 0.0 to 1.0 */
+  volume: number
+  paused: boolean
+}
+
+export type AudioLeader = 'output-main' | 'control-preview' | 'none'
+
+export interface TranscodeMediaResult {
+  ok: boolean
+  state?: AppState
+  asset?: MediaAsset
+  error?: string
 }
 
 export interface BackgroundLayerState {
@@ -91,6 +141,7 @@ export interface BackgroundLayerState {
   loop: boolean
   muted: boolean
   label?: string
+  dimOpacity?: number
   triggerId: number
   transition?: TransitionConfig
 }
@@ -99,6 +150,7 @@ export interface LyricLayerState {
   itemId: string | null
   slideId: string | null
   lines: string[]
+  imageData?: SlideImageData | null
   groupLabel?: string
   groupColor?: string
   style: SlideTextStyle
@@ -114,7 +166,12 @@ export interface LyricLayerState {
 export interface NextSlidePreview {
   itemId: string | null
   slideId: string | null
+  kind?: SlideKind
   lines: string[]
+  imageData?: SlideImageData | null
+  backgroundLayer?: BackgroundLayerState | null
+  backgroundAction?: SlideBackgroundAction
+  backgroundLabel?: string
   groupLabel?: string
   groupColor?: string
   slideIndex?: number
@@ -139,6 +196,7 @@ export interface LiveState {
   streamBgMode: StreamBgMode
   transitionConfig: GlobalTransitionConfig
   clearFlags: ClearFlags
+  videoAudio: VideoAudioState
   revision: number
 }
 
@@ -159,6 +217,8 @@ export interface Slide {
   index: number
   lines: string[]
   mediaId?: string
+  imageData?: SlideImageData
+  background?: SlideBackgroundConfig
   label?: string
   cue?: string
   style?: SlideTextStyle
@@ -331,6 +391,63 @@ export interface ImportMediaResult {
   canceled?: boolean
 }
 
+export interface ImportSlideImagesResult {
+  ok: boolean
+  canceled?: boolean
+  assets: SlideImageData[]
+  rejectedFiles: string[]
+  warnings: string[]
+  error?: string
+}
+
+export interface ReplaceSlideImageParams {
+  itemId: string
+  sectionId: string
+  slideId: string
+  filePath?: string
+}
+
+export interface ReplaceSlideImageResult {
+  ok: boolean
+  canceled?: boolean
+  state?: AppState
+  asset?: SlideImageData
+  warnings?: string[]
+  error?: string
+}
+
+export interface PresentationEngineInfo {
+  powerpoint: boolean
+  libreoffice: boolean
+}
+
+export interface PresentationImportProgress {
+  stage: string
+  current: number
+  total: number
+  deckName: string
+}
+
+export interface ImportPresentationParams {
+  filePath?: string
+  targetMode: 'new-item' | 'new-section' | 'append-section'
+  targetItemId?: string | null
+  targetSectionId?: string | null
+  targetCategoryId?: string | null
+}
+
+export interface ImportPresentationResult {
+  ok: boolean
+  canceled?: boolean
+  state?: AppState
+  deckName?: string
+  engine?: 'powerpoint' | 'libreoffice' | 'pptx-xml'
+  slideCount?: number
+  warnings?: string[]
+  targetItemId?: string | null
+  error?: string
+}
+
 export interface DeleteMediaResult {
   ok: boolean
   state: AppState
@@ -374,6 +491,7 @@ export interface BackupPreviewSummary {
   itemCount: number
   mediaCount: number
   missingMediaCount: number
+  missingSlideAssetCount?: number
   includesDisplayConfig: boolean
   includesTransitionConfig: boolean
   includesBibleConfig: boolean
@@ -431,6 +549,13 @@ export const IPC_CHANNELS = {
   IMPORT_MEDIA_FILES: 'presenter:import-media-files',
   DELETE_MEDIA: 'presenter:delete-media',
   RESTORE_DEFAULT_PRESETS: 'presenter:restore-default-presets',
+  // Slide Images & PowerPoint Import
+  IMPORT_SLIDE_IMAGES: 'presenter:import-slide-images',
+  REPLACE_SLIDE_IMAGE: 'presenter:replace-slide-image',
+  IMPORT_PRESENTATION: 'presenter:import-presentation',
+  CANCEL_PRESENTATION_IMPORT: 'presenter:cancel-presentation-import',
+  DETECT_PRESENTATION_ENGINE: 'presenter:detect-presentation-engine',
+  PRESENTATION_IMPORT_PROGRESS: 'presenter:presentation-import-progress',
   SET_ACTIVE_PLAN: 'presenter:set-active-plan',
   SET_ACTIVE_ITEM: 'presenter:set-active-item',
   SET_ACTIVE_MODE: 'presenter:set-active-mode',
@@ -451,6 +576,9 @@ export const IPC_CHANNELS = {
   SAVE_TRANSITION_CONFIG: 'presenter:save-transition-config',
   SET_STAGE_MESSAGE: 'presenter:set-stage-message',
   TOGGLE_PROPS: 'presenter:toggle-props',
+  SET_VIDEO_AUDIO: 'presenter:set-video-audio',
+  SET_MEDIA_AUDIO_MUTED: 'presenter:set-media-audio-muted',
+  TRANSCODE_MEDIA: 'presenter:transcode-media',
   // Backup & Factory Reset
   EXPORT_BACKUP: 'presenter:export-backup',
   PREVIEW_BACKUP_IMPORT: 'presenter:preview-backup-import',
@@ -482,6 +610,14 @@ export interface PresenterAPI {
   deleteMedia: (mediaId: string) => Promise<DeleteMediaResult>
   restoreDefaultPresets: () => Promise<AppState>
 
+  importSlideImages: (params?: { filePaths?: string[] }) => Promise<ImportSlideImagesResult>
+  replaceSlideImage: (params: ReplaceSlideImageParams) => Promise<ReplaceSlideImageResult>
+  importPresentation: (params: ImportPresentationParams) => Promise<ImportPresentationResult>
+  cancelPresentationImport: () => Promise<{ ok: boolean }>
+  detectPresentationEngine: () => Promise<PresentationEngineInfo>
+  getPathForFile: (file: File) => string
+  onPresentationImportProgress: (callback: (progress: PresentationImportProgress) => void) => () => void
+
   setActivePlan: (planId: string | null) => Promise<AppState>
   setActiveItem: (itemId: string | null) => Promise<AppState>
   setActiveMode: (mode: WorkspaceMode) => Promise<AppState>
@@ -502,6 +638,9 @@ export interface PresenterAPI {
   saveTransitionConfig: (config: GlobalTransitionConfig) => Promise<AppState>
   setStageMessage: (message: string | null) => Promise<AppState>
   toggleProps: () => Promise<AppState>
+  setVideoAudio: (partial: Partial<VideoAudioState>) => Promise<AppState>
+  setMediaAudioMuted: (mediaId: string, audioMuted: boolean) => Promise<AppState>
+  transcodeMedia: (mediaId: string) => Promise<TranscodeMediaResult>
 
   exportBackup: () => Promise<ExportBackupResult>
   previewBackupImport: () => Promise<BackupPreviewResult>

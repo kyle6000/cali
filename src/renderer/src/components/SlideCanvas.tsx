@@ -21,13 +21,25 @@ import {
   BookOpen,
   RotateCcw,
   AlertTriangle,
-  SlidersHorizontal
+  SlidersHorizontal,
+  ImagePlus,
+  Presentation,
+  Wand2,
+  Layers,
+  Copy,
+  RefreshCw,
+  X,
+  StickyNote,
+  Volume2,
+  VolumeX
 } from 'lucide-react'
 import type {
   AppState,
   MediaAsset,
   ServiceItem,
   Slide,
+  SlideBackgroundConfig,
+  SlideImageData,
   SlideTextStyle,
   TextHorizontalAlign,
   TextVerticalAlign,
@@ -35,6 +47,12 @@ import type {
   WorkspaceMode
 } from '@shared/types'
 import { DEFAULT_SLIDE_STYLE } from '@shared/types'
+import {
+  isAllowedPresentationExtension,
+  isAllowedSlideImageExtension,
+  toSlideAssetUrl
+} from '@shared/mediaConstants'
+import { looksLikeFullSong } from '@shared/lyricParser'
 import { GROUP_COLORS, SECTION_PRESETS, normalizeSlideStyle } from '@shared/defaultData'
 import {
   FONT_PRESETS,
@@ -72,6 +90,18 @@ interface SlideCanvasProps {
   onAddMediaSlide: (groupId: string) => void
   onChangeMediaSlide: (groupId: string, slideId: string, currentMediaId?: string) => void
   onRemoveMediaFromSlide: (groupId: string, slideId: string) => void
+  onAttachSlideBackground: (groupId: string, slideId: string, currentMediaId?: string) => void
+  onAttachSectionBackground: (groupId: string) => void
+  onUpdateSlideBackground: (groupId: string, slideId: string, bg: SlideBackgroundConfig | undefined) => void
+  onApplyBackgroundToSection: (groupId: string, bg: SlideBackgroundConfig | undefined) => void
+  onUpdateSlideImageData: (groupId: string, slideId: string, patch: Partial<SlideImageData>) => void
+  onReplaceSlideImage: (groupId: string, slideId: string) => void
+  onMoveSlide: (groupId: string, slideId: string, direction: 'up' | 'down') => void
+  onDuplicateSlide: (groupId: string, slideId: string) => void
+  onImportImageSlides: (targetGroupId?: string, filePaths?: string[]) => void
+  onOpenPresentationImport: (targetMode?: 'new-item' | 'new-section' | 'append-section', targetSectionId?: string, filePath?: string) => void
+  onOpenAutoSlides: (initialText?: string) => void
+  onHoverShowSlide: (slide: Slide | null) => void
   onDeleteSlide: (groupId: string, slideId: string) => void
   onAddSection: (label: string, color: string) => void
   onRenameSection: (groupId: string, label: string) => void
@@ -80,6 +110,8 @@ interface SlideCanvasProps {
   onDeleteSection: (groupId: string) => void
   onImportMedia: () => void
   onDeleteMedia: (mediaId: string) => void
+  onToggleMediaAudioMuted: (mediaId: string, audioMuted: boolean) => void
+  onTranscodeMedia: (mediaId: string) => void
   onRestorePresets: () => void
   onOpenTransitions: () => void
   onOpenQuickBible: (target: QuickBibleTarget) => void
@@ -150,6 +182,18 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   onAddMediaSlide,
   onChangeMediaSlide,
   onRemoveMediaFromSlide,
+  onAttachSlideBackground,
+  onAttachSectionBackground,
+  onUpdateSlideBackground,
+  onApplyBackgroundToSection,
+  onUpdateSlideImageData,
+  onReplaceSlideImage,
+  onMoveSlide,
+  onDuplicateSlide,
+  onImportImageSlides,
+  onOpenPresentationImport,
+  onOpenAutoSlides,
+  onHoverShowSlide,
   onDeleteSlide,
   onAddSection,
   onRenameSection,
@@ -158,6 +202,8 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   onDeleteSection,
   onImportMedia,
   onDeleteMedia,
+  onToggleMediaAudioMuted,
+  onTranscodeMedia,
   onRestorePresets,
   onOpenTransitions,
   onOpenQuickBible,
@@ -172,6 +218,30 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const [customSectionLabel, setCustomSectionLabel] = useState('')
   const [customSectionColor, setCustomSectionColor] = useState<string>(GROUP_COLORS.intro)
   const [confirmDeleteMedia, setConfirmDeleteMedia] = useState<MediaAsset | null>(null)
+  const [isDragOverEdit, setIsDragOverEdit] = useState(false)
+  const [pasteHintText, setPasteHintText] = useState<{ slideId: string; text: string } | null>(null)
+  const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>({})
+  const [expandedImgBg, setExpandedImgBg] = useState<Record<string, boolean>>({})
+  const [editingCaptions, setEditingCaptions] = useState<Record<string, string>>({})
+  const [imageCardErrors, setImageCardErrors] = useState<Record<string, boolean>>({})
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const scheduleHoverSlide = (slide: Slide | null): void => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+    if (!slide) {
+      onHoverShowSlide(null)
+      return
+    }
+    hoverTimerRef.current = setTimeout(() => {
+      onHoverShowSlide(slide)
+    }, 120)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+    }
+  }, [])
 
   const totalSlides = activeItem
     ? activeItem.groups.reduce((acc, g) => acc + g.slides.length, 0)
@@ -295,8 +365,22 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
             <div className={`grid gap-2.5 ${GRID_CLASS_MAP[gridCols] ?? 'grid-cols-4'}`}>
               {group.slides.map((slide) => {
                 const isMedia = slide.kind === 'media'
-                const isBlank = slide.kind === 'blank' || (!isMedia && slide.lines.every((l) => !l.trim()))
+                const isImage = slide.kind === 'image'
+                const isBlank =
+                  slide.kind === 'blank' ||
+                  (!isMedia && !isImage && slide.lines.every((l) => !l.trim()))
                 const mediaAsset = isMedia ? findMedia(slide.mediaId) : undefined
+                const attachedBg =
+                  slide.background?.action === 'set' && slide.background.mediaId
+                    ? findMedia(slide.background.mediaId)
+                    : undefined
+                const isBgCleared = slide.background?.action === 'clear'
+                const dimOpacity =
+                  typeof slide.background?.dimOpacity === 'number'
+                    ? slide.background.dimOpacity / 100
+                    : attachedBg
+                      ? 0.25
+                      : 0
                 const isLiveMedia = isMedia && mediaAsset?.id === liveBgId
                 const isLiveLyric = !isMedia && !isBlank && slide.id === liveSlideId
                 const slideStyle = normalizeSlideStyle(slide.style)
@@ -333,12 +417,14 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                     key={slide.id}
                     type="button"
                     onClick={() => handleSlideClick(slide)}
+                    onMouseEnter={() => scheduleHoverSlide(slide)}
+                    onMouseLeave={() => scheduleHoverSlide(null)}
                     style={ringStyle}
                     className={`stage-container group relative aspect-video w-full overflow-hidden rounded-[5px] border-2 text-center transition-transform duration-100 hover:brightness-110 active:scale-[0.985] ${
-                      isMedia ? 'bg-black' : 'studio-checkerboard'
+                      isMedia || isImage || isBgCleared ? 'bg-black' : attachedBg ? 'bg-black' : 'studio-checkerboard'
                     }`}
                   >
-                    {isMedia && mediaAsset && (
+                    {(isMedia && mediaAsset) && (
                       <div className="absolute inset-0">
                         {mediaAsset.type === 'gradient' && (
                           <div className={`motion-bg-base h-full w-full ${getPresetClassName(mediaAsset.preset || mediaAsset.src)}`} />
@@ -357,13 +443,50 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                       </div>
                     )}
 
+                    {!isMedia && attachedBg && (
+                      <div className="absolute inset-0">
+                        {attachedBg.type === 'gradient' && (
+                          <div className={`motion-bg-base h-full w-full ${getPresetClassName(attachedBg.preset || attachedBg.src)}`} />
+                        )}
+                        {attachedBg.type === 'gif' && !attachedBg.missing && (
+                          <img src={attachedBg.src} alt={attachedBg.name} className="h-full w-full object-cover" draggable={false} />
+                        )}
+                        {attachedBg.type === 'video' && !attachedBg.missing && (
+                          <video src={attachedBg.src} className="h-full w-full object-cover" muted loop playsInline />
+                        )}
+                        {dimOpacity > 0 && (
+                          <div
+                            className="absolute inset-0"
+                            style={{ backgroundColor: `rgba(0,0,0,${dimOpacity})` }}
+                          />
+                        )}
+                      </div>
+                    )}
+
                     {isMedia && !mediaAsset && (
                       <div className="absolute inset-0 flex items-center justify-center bg-zinc-950 text-[9px] text-zinc-500">
                         Unassigned Media
                       </div>
                     )}
 
-                    {!isMedia && !isBlank && (
+                    {isImage && slide.imageData && (
+                      <div
+                        className="absolute inset-0 flex items-center justify-center"
+                        style={{
+                          backgroundColor: attachedBg ? 'transparent' : slide.imageData.bgColor || '#000000'
+                        }}
+                      >
+                        <img
+                          src={toSlideAssetUrl(slide.imageData.relativePath)}
+                          alt={slide.imageData.fileName}
+                          decoding="async"
+                          draggable={false}
+                          className={`h-full w-full ${slide.imageData.fit === 'cover' ? 'object-cover' : 'object-contain'}`}
+                        />
+                      </div>
+                    )}
+
+                    {!isMedia && !isBlank && slide.lines.length > 0 && (
                       <div
                         className={`absolute inset-0 flex flex-col px-[7cqw] ${justifyCls} ${alignCls}`}
                         style={{
@@ -391,9 +514,9 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                       </div>
                     )}
 
-                    <div className="absolute bottom-1 left-1 flex items-center gap-1">
+                    <div className="absolute bottom-1 left-1 flex items-center gap-1 max-w-[92%]">
                       <span
-                        className="flex h-4 min-w-[16px] items-center justify-center rounded-[3px] px-1 text-[9px] font-bold text-white tabular-nums"
+                        className="flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-[3px] px-1 text-[9px] font-bold text-white tabular-nums"
                         style={{ backgroundColor: isBlank ? '#27272A' : `${group.color}DD` }}
                       >
                         {slide.index}
@@ -402,6 +525,23 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                         <span className="flex h-4 items-center gap-0.5 rounded-[3px] bg-black/70 px-1 text-[8px] font-semibold text-zinc-200">
                           <Repeat className="h-2.5 w-2.5" />
                           BG
+                        </span>
+                      )}
+                      {isImage && (
+                        <span className="flex h-4 items-center rounded-[3px] bg-black/75 px-1 text-[7.5px] font-bold uppercase text-indigo-200">
+                          {slide.imageData?.deckId
+                            ? `PPT #${slide.imageData.slideIndex ?? slide.index}`
+                            : 'IMG'}
+                        </span>
+                      )}
+                      {!isMedia && attachedBg && (
+                        <span className="truncate rounded-[3px] bg-black/75 px-1 text-[7.5px] font-semibold text-cyan-200">
+                          BG: {attachedBg.name}
+                        </span>
+                      )}
+                      {!isMedia && isBgCleared && (
+                        <span className="rounded-[3px] bg-black/80 px-1 text-[7.5px] font-bold uppercase text-zinc-300">
+                          NO BG
                         </span>
                       )}
                     </div>
@@ -435,6 +575,213 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     onAddSection(finalLabel, color)
   }
 
+  const handleEditDrop = (e: React.DragEvent<HTMLDivElement>): void => {
+    e.preventDefault()
+    e.stopPropagation()
+    setIsDragOverEdit(false)
+    const files = Array.from(e.dataTransfer.files ?? [])
+    if (files.length === 0) return
+
+    const imagePaths: string[] = []
+    let pptPath: string | null = null
+    const rejected: string[] = []
+
+    for (const file of files) {
+      const fullPath = window.presenterAPI.getPathForFile(file)
+      const extMatch = file.name.match(/\.[^.]+$/)
+      const ext = extMatch ? extMatch[0].toLowerCase() : ''
+      if (!fullPath) {
+        rejected.push(file.name)
+        continue
+      }
+      if (isAllowedPresentationExtension(ext)) {
+        pptPath = fullPath
+      } else if (isAllowedSlideImageExtension(ext)) {
+        imagePaths.push(fullPath)
+      } else {
+        rejected.push(file.name)
+      }
+    }
+
+    if (imagePaths.length > 0) {
+      onImportImageSlides(undefined, imagePaths)
+    }
+    if (pptPath) {
+      onOpenPresentationImport(activeItem ? 'new-section' : 'new-item', undefined, pptPath)
+    }
+    if (rejected.length > 0) {
+      onToast(`Unsupported file(s): ${rejected.slice(0, 3).join(', ')}`, 'error')
+    }
+  }
+
+  const renderSlideBackgroundRow = (groupId: string, slide: Slide): React.ReactNode => {
+    const bg = slide.background
+    const action = bg?.action ?? 'inherit'
+    const attached = action === 'set' && bg?.mediaId ? findMedia(bg.mediaId) : undefined
+    const dim = typeof bg?.dimOpacity === 'number' ? bg.dimOpacity : 25
+    const instantSwitch = Boolean(bg?.instantSwitch)
+
+    if (action === 'set' && bg?.mediaId) {
+      return (
+        <div className="flex flex-wrap items-center gap-1.5 rounded border border-studio-border/80 bg-[#101014] px-1.5 py-1 text-[9.5px]">
+          <div className="relative aspect-video w-10 shrink-0 overflow-hidden rounded border border-studio-border bg-black">
+            {attached?.type === 'gradient' && (
+              <div className={`motion-bg-base h-full w-full ${getPresetClassName(attached.preset || attached.src)}`} />
+            )}
+            {attached?.type === 'gif' && !attached.missing && (
+              <img src={attached.src} alt={attached.name} className="h-full w-full object-cover" draggable={false} />
+            )}
+            {attached?.type === 'video' && !attached.missing && (
+              <video src={attached.src} className="h-full w-full object-cover" muted loop playsInline />
+            )}
+            {(!attached || attached.missing) && (
+              <div className="flex h-full w-full items-center justify-center text-amber-400">
+                <AlertTriangle className="h-2.5 w-2.5" />
+              </div>
+            )}
+          </div>
+          <span className="max-w-[82px] truncate font-semibold text-cyan-200" title={attached?.name ?? 'Missing file'}>
+            {attached && !attached.missing ? attached.name : 'Missing file'}
+          </span>
+          <div className="flex items-center gap-1 ml-auto">
+            <span className="text-[8.5px] text-zinc-500">Dim</span>
+            <input
+              type="range"
+              min={0}
+              max={85}
+              value={dim}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) =>
+                onUpdateSlideBackground(groupId, slide.id, {
+                  ...bg,
+                  action: 'set',
+                  dimOpacity: Number(e.target.value)
+                })
+              }
+              className="w-12 accent-indigo-500"
+            />
+            <span className="w-6 text-[8.5px] text-zinc-400 tabular-nums">{dim}%</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onUpdateSlideBackground(groupId, slide.id, {
+                  ...bg,
+                  action: 'set',
+                  instantSwitch: !instantSwitch
+                })
+              }}
+              title="Toggle Instant (0ms cut) vs Fade transition"
+              className={`rounded px-1 py-0.5 text-[8px] font-bold uppercase ${
+                instantSwitch ? 'bg-amber-500/25 text-amber-200' : 'bg-zinc-800 text-zinc-300'
+              }`}
+            >
+              {instantSwitch ? 'Cut' : 'Fade'}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onAttachSlideBackground(groupId, slide.id, bg.mediaId ?? undefined)
+              }}
+              className="rounded border border-studio-border bg-studio-panel px-1 py-0.5 text-[8.5px] text-zinc-300 hover:text-white"
+            >
+              Change
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onApplyBackgroundToSection(groupId, bg)
+              }}
+              title="Apply this background to all lyric slides in this section"
+              className="rounded border border-studio-border bg-studio-panel px-1 py-0.5 text-[8.5px] text-indigo-300 hover:text-white"
+            >
+              Section
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onUpdateSlideBackground(groupId, slide.id, { action: 'inherit', mediaId: null })
+              }}
+              title="Remove attached background (revert to Inherit)"
+              className="text-zinc-500 hover:text-red-400"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      )
+    }
+
+    if (action === 'clear') {
+      return (
+        <div className="flex items-center justify-between gap-1.5 rounded border border-zinc-800 bg-black/70 px-2 py-1 text-[9.5px]">
+          <span className="font-semibold text-zinc-400">BG: Clears to Black</span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onUpdateSlideBackground(groupId, slide.id, {
+                  action: 'clear',
+                  mediaId: null,
+                  instantSwitch: !instantSwitch
+                })
+              }}
+              className={`rounded px-1 py-0.5 text-[8px] font-bold uppercase ${
+                instantSwitch ? 'bg-amber-500/25 text-amber-200' : 'bg-zinc-800 text-zinc-300'
+              }`}
+            >
+              {instantSwitch ? 'Cut' : 'Fade'}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onUpdateSlideBackground(groupId, slide.id, { action: 'inherit', mediaId: null })
+              }}
+              className="rounded border border-studio-border bg-studio-panel px-1.5 py-0.5 text-[8.5px] text-zinc-300 hover:text-white"
+            >
+              Revert to Inherit
+            </button>
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div className="flex items-center justify-between gap-1.5 rounded border border-studio-border/60 bg-[#101014]/60 px-2 py-1 text-[9.5px]">
+        <span className="text-zinc-500">BG: Inherit</span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onAttachSlideBackground(groupId, slide.id)
+            }}
+            className="flex items-center gap-0.5 rounded border border-studio-border bg-studio-panel px-1.5 py-0.5 text-[8.5px] font-semibold text-cyan-300 hover:text-white"
+          >
+            <Film className="h-2.5 w-2.5" />
+            Attach Media
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onUpdateSlideBackground(groupId, slide.id, { action: 'clear', mediaId: null })
+            }}
+            title="Clear active background when this slide goes live"
+            className="rounded border border-studio-border bg-studio-panel px-1.5 py-0.5 text-[8.5px] text-zinc-400 hover:text-white"
+          >
+            Clear BG
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   const renderEditMode = (): React.ReactNode => {
     if (!activeItem) return renderEmptyItemState()
 
@@ -442,7 +789,31 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     const activeTxOverride = activeEditTarget?.slide.transition
 
     return (
-      <div className="flex flex-col min-h-full">
+      <div
+        className="relative flex flex-col min-h-full"
+        onDragOver={(e) => {
+          e.preventDefault()
+          if (!isDragOverEdit) setIsDragOverEdit(true)
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node)) return
+          setIsDragOverEdit(false)
+        }}
+        onDrop={handleEditDrop}
+      >
+        {isDragOverEdit && (
+          <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-black/55 backdrop-blur-[2px]">
+            <div className="rounded-xl border-2 border-dashed border-indigo-400 bg-[#14141D]/95 px-8 py-6 text-center shadow-2xl">
+              <ImagePlus className="mx-auto mb-2 h-8 w-8 text-indigo-300" />
+              <p className="text-[13px] font-semibold text-white">
+                Drop images or PowerPoint (.pptx / .ppt) to add slides
+              </p>
+              <p className="mt-0.5 text-[11px] text-zinc-400">
+                Files are copied safely offline into app storage
+              </p>
+            </div>
+          </div>
+        )}
         {/* Sticky Typography Toolbar */}
         <div className="sticky top-0 z-20 border-b border-studio-border bg-[#131317]/95 backdrop-blur-sm px-3.5 py-2 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -694,29 +1065,58 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
         </div>
 
         <div className="space-y-4 p-4">
-          {/* Quick-Add Section Preset Bar */}
-          <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-studio-border bg-studio-sidebar p-2">
-            <span className="text-[9.5px] font-bold uppercase tracking-wider text-zinc-500 px-1">
-              + Section:
-            </span>
-            {SECTION_PRESETS.map((preset) => (
+          {/* Quick-Add Content & Section Preset Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-studio-border bg-studio-sidebar p-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[9.5px] font-bold uppercase tracking-wider text-zinc-500 px-1">
+                + Section:
+              </span>
+              {SECTION_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => handleAddPresetSection(preset.label, preset.color, preset.autoNumber)}
+                  className="flex items-center gap-1 rounded border border-studio-border bg-studio-chrome px-2 py-0.5 text-[10px] font-semibold text-zinc-200 hover:border-zinc-500 hover:text-white"
+                >
+                  <span className="h-2 w-1 rounded-full" style={{ backgroundColor: preset.color }} />
+                  {preset.label}
+                </button>
+              ))}
               <button
-                key={preset.id}
                 type="button"
-                onClick={() => handleAddPresetSection(preset.label, preset.color, preset.autoNumber)}
-                className="flex items-center gap-1 rounded border border-studio-border bg-studio-chrome px-2 py-0.5 text-[10px] font-semibold text-zinc-200 hover:border-zinc-500 hover:text-white"
+                onClick={() => setAddingCustomSection((v) => !v)}
+                className="rounded border border-dashed border-studio-border px-2 py-0.5 text-[10px] text-zinc-400 hover:text-white"
               >
-                <span className="h-2 w-1 rounded-full" style={{ backgroundColor: preset.color }} />
-                {preset.label}
+                Custom…
               </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setAddingCustomSection((v) => !v)}
-              className="rounded border border-dashed border-studio-border px-2 py-0.5 text-[10px] text-zinc-400 hover:text-white"
-            >
-              Custom…
-            </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onOpenAutoSlides('')}
+                className="flex items-center gap-1 rounded border border-[#4E52B5]/80 bg-[#4E52B5]/25 px-2.5 py-1 text-[10px] font-semibold text-indigo-100 hover:bg-[#4E52B5]/40"
+              >
+                <Wand2 className="h-3 w-3 text-indigo-300" />
+                Auto-Slides
+              </button>
+              <button
+                type="button"
+                onClick={() => onImportImageSlides()}
+                className="flex items-center gap-1 rounded border border-studio-border bg-studio-panel px-2 py-1 text-[10px] font-semibold text-zinc-200 hover:text-white"
+              >
+                <ImagePlus className="h-3 w-3 text-emerald-300" />
+                + Add Image Slide
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenPresentationImport('new-section')}
+                className="flex items-center gap-1 rounded border border-studio-border bg-studio-panel px-2 py-1 text-[10px] font-semibold text-zinc-200 hover:text-white"
+              >
+                <Presentation className="h-3 w-3 text-amber-300" />
+                + Import PowerPoint
+              </button>
+            </div>
           </div>
 
           {addingCustomSection && (
@@ -825,6 +1225,31 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                     >
                       <Film className="h-3 w-3" />
                       Add Media
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onImportImageSlides(group.id)}
+                      className="flex items-center gap-1 rounded border border-studio-border bg-studio-panel px-2 py-0.5 text-[10px] text-emerald-300 hover:text-white"
+                    >
+                      <ImagePlus className="h-3 w-3" />
+                      + Image
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenPresentationImport('append-section', group.id)}
+                      className="flex items-center gap-1 rounded border border-studio-border bg-studio-panel px-2 py-0.5 text-[10px] text-amber-300 hover:text-white"
+                    >
+                      <Presentation className="h-3 w-3" />
+                      + PPT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAttachSectionBackground(group.id)}
+                      title="Assign a background loop/GIF/video across all lyric slides in this section"
+                      className="flex items-center gap-1 rounded border border-studio-border bg-studio-panel px-2 py-0.5 text-[10px] text-indigo-200 hover:text-white"
+                    >
+                      <Layers className="h-3 w-3" />
+                      Section BG
                     </button>
                     <button
                       type="button"
@@ -937,6 +1362,243 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                       )
                     }
 
+                    if (slide.kind === 'image' && slide.imageData) {
+                      const img = slide.imageData
+                      const imgUrl = toSlideAssetUrl(img.relativePath)
+                      const capVal = editingCaptions[slide.id] ?? slide.lines.join('\n')
+                      const notesOpen = Boolean(expandedNotes[slide.id])
+                      const bgOpen = Boolean(expandedImgBg[slide.id] || slide.background?.action === 'set')
+                      const hasImgError = Boolean(imageCardErrors[slide.id])
+
+                      return (
+                        <div
+                          key={slide.id}
+                          onClick={() => setSelectedEditRef({ groupId: group.id, slideId: slide.id })}
+                          className={`rounded border p-2 flex flex-col gap-2 transition-colors ${
+                            isSelectedCard
+                              ? 'border-indigo-500/80 bg-[#15151B]'
+                              : 'border-studio-border bg-studio-chrome'
+                          }`}
+                        >
+                          <div className="flex gap-2.5">
+                            <div
+                              className="relative aspect-video w-32 shrink-0 overflow-hidden rounded border border-studio-border"
+                              style={{ backgroundColor: img.bgColor || '#000000' }}
+                            >
+                              {hasImgError ? (
+                                <div className="flex h-full w-full flex-col items-center justify-center px-1 text-center text-amber-300">
+                                  <AlertTriangle className="h-4 w-4 mb-0.5" />
+                                  <span className="text-[7.5px] font-semibold">Format unsupported</span>
+                                </div>
+                              ) : (
+                                <img
+                                  src={imgUrl}
+                                  alt={img.fileName}
+                                  decoding="async"
+                                  draggable={false}
+                                  onError={() =>
+                                    setImageCardErrors((prev) => ({ ...prev, [slide.id]: true }))
+                                  }
+                                  className={`h-full w-full ${img.fit === 'cover' ? 'object-cover' : 'object-contain'}`}
+                                />
+                              )}
+                              <span className="absolute left-1 bottom-1 rounded bg-black/75 px-1 text-[8px] font-bold text-indigo-200">
+                                {img.deckId ? `PPT #${img.slideIndex ?? slide.index}` : 'IMG'}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-1 min-w-0 flex-col justify-between gap-1">
+                              <div className="flex items-start justify-between gap-1">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[10px] font-bold text-zinc-400 tabular-nums">
+                                      #{slide.index}
+                                    </span>
+                                    <span className="truncate text-[10.5px] font-semibold text-white">
+                                      {img.deckName || img.fileName}
+                                    </span>
+                                  </div>
+                                  {slide.transition && (
+                                    <span className="mt-0.5 inline-block rounded bg-indigo-500/20 px-1 text-[8px] text-indigo-300">
+                                      {formatTransitionSummary(slide.transition)}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onMoveSlide(group.id, slide.id, 'up')
+                                    }}
+                                    title="Move slide up"
+                                    className="rounded p-0.5 text-zinc-500 hover:bg-studio-panel hover:text-white"
+                                  >
+                                    <ArrowUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onMoveSlide(group.id, slide.id, 'down')
+                                    }}
+                                    title="Move slide down"
+                                    className="rounded p-0.5 text-zinc-500 hover:bg-studio-panel hover:text-white"
+                                  >
+                                    <ArrowDown className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onDuplicateSlide(group.id, slide.id)
+                                    }}
+                                    title="Duplicate slide"
+                                    className="rounded p-0.5 text-zinc-500 hover:bg-studio-panel hover:text-white"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onDeleteSlide(group.id, slide.id)
+                                    }}
+                                    title="Delete slide"
+                                    className="rounded p-0.5 text-zinc-500 hover:bg-red-500/20 hover:text-red-400"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1">
+                                <div className="flex rounded border border-studio-border bg-studio-panel p-0.5 text-[9px]">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onUpdateSlideImageData(group.id, slide.id, { fit: 'contain' })
+                                    }}
+                                    className={`rounded px-1.5 py-0.5 font-semibold ${
+                                      img.fit === 'contain' ? 'bg-studio-active text-white' : 'text-zinc-400'
+                                    }`}
+                                  >
+                                    Contain
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onUpdateSlideImageData(group.id, slide.id, { fit: 'cover' })
+                                    }}
+                                    className={`rounded px-1.5 py-0.5 font-semibold ${
+                                      img.fit === 'cover' ? 'bg-studio-active text-white' : 'text-zinc-400'
+                                    }`}
+                                  >
+                                    Cover
+                                  </button>
+                                </div>
+                                {img.fit === 'contain' && (
+                                  <div className="flex items-center gap-1 px-0.5">
+                                    {['#000000', '#111113', '#FFFFFF'].map((hex) => (
+                                      <button
+                                        key={hex}
+                                        type="button"
+                                        title={`Backdrop ${hex}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          onUpdateSlideImageData(group.id, slide.id, { bgColor: hex })
+                                        }}
+                                        className={`h-3 w-3 rounded-full border ${
+                                          (img.bgColor || '#000000').toUpperCase() === hex.toUpperCase()
+                                            ? 'border-indigo-400 scale-110'
+                                            : 'border-zinc-600'
+                                        }`}
+                                        style={{ backgroundColor: hex }}
+                                      />
+                                    ))}
+                                  </div>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    onReplaceSlideImage(group.id, slide.id)
+                                  }}
+                                  className="flex items-center gap-0.5 rounded border border-studio-border bg-studio-panel px-1.5 py-0.5 text-[9px] font-semibold text-zinc-200 hover:text-white"
+                                >
+                                  <RefreshCw className="h-2.5 w-2.5" />
+                                  Replace
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setExpandedNotes((prev) => ({ ...prev, [slide.id]: !notesOpen }))
+                                  }}
+                                  className={`flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[9px] font-semibold ${
+                                    notesOpen || img.speakerNotes
+                                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                                      : 'border-studio-border bg-studio-panel text-zinc-400 hover:text-white'
+                                  }`}
+                                >
+                                  <StickyNote className="h-2.5 w-2.5" />
+                                  Notes
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setExpandedImgBg((prev) => ({ ...prev, [slide.id]: !bgOpen }))
+                                  }}
+                                  className="rounded border border-studio-border bg-studio-panel px-1.5 py-0.5 text-[9px] text-zinc-400 hover:text-white"
+                                >
+                                  BG
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          <input
+                            type="text"
+                            value={capVal}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) =>
+                              setEditingCaptions((prev) => ({ ...prev, [slide.id]: e.target.value }))
+                            }
+                            onBlur={() => {
+                              const lines = (editingCaptions[slide.id] ?? slide.lines.join('\n'))
+                                .split('\n')
+                                .map((l) => l.trim())
+                                .filter(Boolean)
+                              onUpdateSlideLines(group.id, slide.id, lines)
+                            }}
+                            placeholder="Optional overlay caption text…"
+                            className="w-full rounded border border-studio-border bg-studio-canvas px-2 py-1 text-[10.5px] text-zinc-100 placeholder-zinc-600 focus:border-indigo-500 focus:outline-none"
+                          />
+
+                          {notesOpen && (
+                            <textarea
+                              defaultValue={img.speakerNotes ?? ''}
+                              rows={2}
+                              onClick={(e) => e.stopPropagation()}
+                              onBlur={(e) =>
+                                onUpdateSlideImageData(group.id, slide.id, {
+                                  speakerNotes: e.target.value.trim() || undefined
+                                })
+                              }
+                              placeholder="Speaker notes (displayed on Stage Display)…"
+                              className="w-full resize-y rounded border border-amber-500/35 bg-[#12110E] px-2 py-1 text-[10.5px] text-amber-100 placeholder-zinc-600 focus:border-amber-400 focus:outline-none"
+                            />
+                          )}
+
+                          {bgOpen && renderSlideBackgroundRow(group.id, slide)}
+                        </div>
+                      )
+                    }
+
                     const rawVal = editingText[slide.id] ?? slide.lines.join('\n')
                     const isEmptySlide = !rawVal.trim()
                     const slideStyle = normalizeSlideStyle(slide.style)
@@ -985,6 +1647,39 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation()
+                                onMoveSlide(group.id, slide.id, 'up')
+                              }}
+                              className="text-zinc-600 hover:text-white transition-colors"
+                              title="Move slide up"
+                            >
+                              <ArrowUp className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onMoveSlide(group.id, slide.id, 'down')
+                              }}
+                              className="text-zinc-600 hover:text-white transition-colors"
+                              title="Move slide down"
+                            >
+                              <ArrowDown className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onDuplicateSlide(group.id, slide.id)
+                              }}
+                              className="text-zinc-600 hover:text-white transition-colors"
+                              title="Duplicate slide"
+                            >
+                              <Copy className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
                                 onDeleteSlide(group.id, slide.id)
                               }}
                               className="text-zinc-600 hover:text-red-400 transition-colors"
@@ -994,6 +1689,34 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                             </button>
                           </div>
                         </div>
+                        {pasteHintText?.slideId === slide.id && (
+                          <div className="flex items-center justify-between gap-2 rounded border border-indigo-500/50 bg-indigo-500/15 px-2 py-1 text-[9.5px] text-indigo-200">
+                            <span>Full song detected — Split with Auto-Slides?</span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  onOpenAutoSlides(pasteHintText.text)
+                                  setPasteHintText(null)
+                                }}
+                                className="rounded bg-[#4E52B5] px-1.5 py-0.5 text-[9px] font-semibold text-white hover:bg-[#5E62CC]"
+                              >
+                                Open Auto-Slides
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setPasteHintText(null)
+                                }}
+                                className="text-zinc-400 hover:text-white"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         <AutoGrowTextarea
                           value={rawVal}
                           style={{
@@ -1004,6 +1727,9 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                           onFocus={() => setSelectedEditRef({ groupId: group.id, slideId: slide.id })}
                           onChange={(next) => {
                             setEditingText((prev) => ({ ...prev, [slide.id]: next }))
+                            if (isEmptySlide && looksLikeFullSong(next)) {
+                              setPasteHintText({ slideId: slide.id, text: next })
+                            }
                           }}
                           onBlur={() => {
                             const lines = (editingText[slide.id] ?? slide.lines.join('\n'))
@@ -1014,6 +1740,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                           }}
                           placeholder={'Enter line 1\nEnter line 2'}
                         />
+                        {renderSlideBackgroundRow(group.id, slide)}
                       </div>
                     )
                   })}
@@ -1188,9 +1915,51 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                     )}
                     <span className="truncate text-[11px] font-semibold text-white">{asset.name}</span>
                   </div>
-                  <span className="shrink-0 rounded bg-black/65 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-300">
-                    {asset.type === 'gradient' ? 'LOOP' : asset.type.toUpperCase()}
-                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {asset.type === 'video' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onToggleMediaAudioMuted(asset.id, !asset.audioMuted)
+                          }}
+                          title={asset.audioMuted ? 'Click to enable sound on this video' : 'Click to mute this video loop'}
+                          className={`flex items-center gap-0.5 rounded px-1 py-0.5 text-[7.5px] font-bold uppercase ${
+                            asset.audioMuted
+                              ? 'bg-zinc-800/90 text-zinc-400 hover:text-white'
+                              : 'bg-emerald-500/25 text-emerald-300 hover:bg-emerald-500/40'
+                          }`}
+                        >
+                          {asset.audioMuted ? <VolumeX className="h-2.5 w-2.5" /> : <Volume2 className="h-2.5 w-2.5" />}
+                          {asset.audioMuted ? 'Muted' : 'Sound'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onTranscodeMedia(asset.id)
+                          }}
+                          title={
+                            asset.transcodedPath
+                              ? 'Already converted to WebM (VP9 + Opus) — click to re-convert'
+                              : 'Convert / Fix Codec to Electron-playable .webm with sound'
+                          }
+                          className={`flex items-center gap-0.5 rounded px-1 py-0.5 text-[7.5px] font-bold uppercase ${
+                            asset.transcodedPath
+                              ? 'bg-indigo-500/25 text-indigo-200 hover:bg-indigo-500/40'
+                              : 'bg-amber-500/25 text-amber-200 hover:bg-amber-500/40'
+                          }`}
+                        >
+                          <RefreshCw className="h-2.5 w-2.5" />
+                          {asset.transcodedPath ? 'WebM' : 'Fix Codec'}
+                        </button>
+                      </>
+                    )}
+                    <span className="shrink-0 rounded bg-black/65 px-1 py-0.5 text-[8px] font-bold uppercase text-zinc-300">
+                      {asset.type === 'gradient' ? 'LOOP' : asset.type.toUpperCase()}
+                    </span>
+                  </div>
                 </div>
 
                 {isActiveBg && (

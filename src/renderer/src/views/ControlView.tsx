@@ -10,14 +10,18 @@ import type {
   ServiceItem,
   ServiceItemType,
   ServicePlan,
+  Slide,
+  SlideBackgroundConfig,
+  SlideImageData,
   SlideTextStyle,
   StreamBgMode,
   StreamStyle,
   TransitionConfig,
+  VideoAudioState,
   WorkspaceMode
 } from '@shared/types'
 import { DEFAULT_SLIDE_STYLE } from '@shared/types'
-import { ITEM_ACCENT_COLORS } from '@shared/defaultData'
+import { ITEM_ACCENT_COLORS, resolveSlideBackgroundLayer } from '@shared/defaultData'
 import { TopBar } from '../components/TopBar'
 import { ServiceSidebar } from '../components/ServiceSidebar'
 import { SlideCanvas } from '../components/SlideCanvas'
@@ -26,6 +30,9 @@ import { ScreensModal } from '../components/ScreensModal'
 import { TransitionPopover } from '../components/TransitionPopover'
 import { MediaPickerModal } from '../components/MediaPickerModal'
 import { QuickBibleModal, type QuickBibleTarget } from '../components/QuickBibleModal'
+import { AutoSlidesModal } from '../components/AutoSlidesModal'
+import { PresentationImportModal } from '../components/PresentationImportModal'
+import { NextMediaPreloader } from '../components/SlideStage'
 
 interface ControlViewProps {
   state: AppState
@@ -56,10 +63,22 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
 
   // Media Picker Modal
   const [mediaPickerTarget, setMediaPickerTarget] = useState<{
+    purpose: 'cue' | 'slide-bg' | 'section-bg'
     groupId: string
     slideId?: string
     currentMediaId?: string
   } | null>(null)
+
+  // Auto-Slides & PowerPoint Import Modals
+  const [autoSlidesOpen, setAutoSlidesOpen] = useState(false)
+  const [autoSlidesInitialText, setAutoSlidesInitialText] = useState('')
+  const [pptImportState, setPptImportState] = useState<{
+    open: boolean
+    targetMode?: 'new-item' | 'new-section' | 'append-section'
+    targetSectionId?: string | null
+    filePath?: string | null
+  }>({ open: false })
+  const [hoveredShowSlide, setHoveredShowSlide] = useState<Slide | null>(null)
 
   // Backup Import Modal
   const [backupPreview, setBackupPreview] = useState<{
@@ -99,6 +118,8 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
 
       if (e.key === 'Escape') {
         if (quickBibleOpen) { setQuickBibleOpen(false); return }
+        if (autoSlidesOpen) { setAutoSlidesOpen(false); return }
+        if (pptImportState.open) { return }
         if (mediaPickerTarget) { setMediaPickerTarget(null); return }
         if (transitionsOpen) { setTransitionsOpen(false); return }
         if (screensOpen) { setScreensOpen(false); return }
@@ -150,6 +171,8 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
     onStateChange,
     state.outputs,
     quickBibleOpen,
+    autoSlidesOpen,
+    pptImportState.open,
     mediaPickerTarget,
     transitionsOpen,
     screensOpen,
@@ -254,6 +277,17 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
         : 'Removed media from library.',
       'info'
     )
+  }
+
+  const handleTranscodeMedia = async (mediaId: string): Promise<void> => {
+    showToast('Converting video to .webm (VP9 + Opus audio)…', 'info')
+    const res = await window.presenterAPI.transcodeMedia(mediaId)
+    if (res.ok && res.state) {
+      onStateChange(res.state)
+      showToast('Video converted to playable .webm with sound!', 'success')
+    } else {
+      showToast(res.error || 'Video conversion failed.', 'error')
+    }
   }
 
   const handleImportBible = async (): Promise<void> => {
@@ -669,8 +703,65 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
 
   const handleMediaPicked = (media: MediaAsset): void => {
     if (!mediaPickerTarget) return
-    const { groupId, slideId } = mediaPickerTarget
+    const { purpose, groupId, slideId } = mediaPickerTarget
     setMediaPickerTarget(null)
+
+    if (purpose === 'slide-bg' && slideId) {
+      mutateActiveItem((item) => ({
+        ...item,
+        groups: item.groups.map((g) =>
+          g.id !== groupId
+            ? g
+            : {
+                ...g,
+                slides: g.slides.map((s) =>
+                  s.id !== slideId
+                    ? s
+                    : {
+                        ...s,
+                        background: {
+                          action: 'set',
+                          mediaId: media.id,
+                          dimOpacity: s.background?.dimOpacity ?? 25,
+                          instantSwitch: s.background?.instantSwitch ?? false
+                        }
+                      }
+                )
+              }
+        )
+      }))
+      showToast(`Attached "${media.name}" to slide.`, 'success')
+      return
+    }
+
+    if (purpose === 'section-bg') {
+      mutateActiveItem((item) => ({
+        ...item,
+        groups: item.groups.map((g) =>
+          g.id !== groupId
+            ? g
+            : {
+                ...g,
+                slides: g.slides.map((s) =>
+                  s.kind === 'media'
+                    ? s
+                    : {
+                        ...s,
+                        background: {
+                          action: 'set',
+                          mediaId: media.id,
+                          dimOpacity: s.background?.dimOpacity ?? 25,
+                          instantSwitch: s.background?.instantSwitch ?? false
+                        }
+                      }
+                )
+              }
+        )
+      }))
+      showToast(`Applied "${media.name}" to section.`, 'success')
+      return
+    }
+
     if (slideId) {
       mutateActiveItem((item) => ({
         ...item,
@@ -701,6 +792,240 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
         )
       }))
     }
+  }
+
+  const handleUpdateSlideBackground = (
+    groupId: string,
+    slideId: string,
+    bg: SlideBackgroundConfig | undefined
+  ): void => {
+    mutateActiveItem((item) => ({
+      ...item,
+      groups: item.groups.map((g) =>
+        g.id !== groupId
+          ? g
+          : {
+              ...g,
+              slides: g.slides.map((s) => (s.id !== slideId ? s : { ...s, background: bg }))
+            }
+      )
+    }))
+  }
+
+  const handleApplyBackgroundToSection = (
+    groupId: string,
+    bg: SlideBackgroundConfig | undefined
+  ): void => {
+    mutateActiveItem((item) => ({
+      ...item,
+      groups: item.groups.map((g) =>
+        g.id !== groupId
+          ? g
+          : {
+              ...g,
+              slides: g.slides.map((s) =>
+                s.kind === 'media' ? s : { ...s, background: bg ? { ...bg } : undefined }
+              )
+            }
+      )
+    }))
+    showToast('Applied background to all slides in section.', 'success')
+  }
+
+  const handleUpdateSlideImageData = (
+    groupId: string,
+    slideId: string,
+    patch: Partial<SlideImageData>
+  ): void => {
+    mutateActiveItem((item) => ({
+      ...item,
+      groups: item.groups.map((g) =>
+        g.id !== groupId
+          ? g
+          : {
+              ...g,
+              slides: g.slides.map((s) =>
+                s.id !== slideId || !s.imageData
+                  ? s
+                  : { ...s, imageData: { ...s.imageData, ...patch } }
+              )
+            }
+      )
+    }))
+  }
+
+  const handleReplaceSlideImage = async (groupId: string, slideId: string): Promise<void> => {
+    if (!activeItem) return
+    const res = await window.presenterAPI.replaceSlideImage({
+      itemId: activeItem.id,
+      sectionId: groupId,
+      slideId
+    })
+    if (res.canceled) return
+    if (res.ok && res.state) {
+      onStateChange(res.state)
+      showToast('Replaced slide image.', 'success')
+    } else {
+      showToast(res.error || 'Failed to replace image.', 'error')
+    }
+  }
+
+  const handleMoveSlide = (groupId: string, slideId: string, direction: 'up' | 'down'): void => {
+    mutateActiveItem((item) => ({
+      ...item,
+      groups: item.groups.map((g) => {
+        if (g.id !== groupId) return g
+        const idx = g.slides.findIndex((s) => s.id === slideId)
+        const swapIdx = direction === 'up' ? idx - 1 : idx + 1
+        if (idx === -1 || swapIdx < 0 || swapIdx >= g.slides.length) return g
+        const next = [...g.slides]
+        const tmp = next[idx]
+        next[idx] = next[swapIdx]
+        next[swapIdx] = tmp
+        return { ...g, slides: next }
+      })
+    }))
+  }
+
+  const handleDuplicateSlide = (groupId: string, slideId: string): void => {
+    mutateActiveItem((item) => ({
+      ...item,
+      groups: item.groups.map((g) => {
+        if (g.id !== groupId) return g
+        const idx = g.slides.findIndex((s) => s.id === slideId)
+        if (idx === -1) return g
+        const clone: Slide = {
+          ...structuredClone(g.slides[idx]),
+          id: `slide-${Date.now()}-${Math.floor(Math.random() * 1000)}`
+        }
+        const next = [...g.slides]
+        next.splice(idx + 1, 0, clone)
+        return { ...g, slides: next }
+      })
+    }))
+  }
+
+  const handleImportImageSlides = async (
+    targetGroupId?: string,
+    filePaths?: string[]
+  ): Promise<void> => {
+    const res = await window.presenterAPI.importSlideImages(filePaths ? { filePaths } : undefined)
+    if (res.canceled) return
+    if (res.assets.length > 0) {
+      const newSlides: Slide[] = res.assets.map((asset, i) => ({
+        id: `img-${Date.now()}-${i}-${asset.assetId.slice(0, 4)}`,
+        kind: 'image',
+        index: 0,
+        lines: [],
+        imageData: asset,
+        style: { ...DEFAULT_SLIDE_STYLE }
+      }))
+
+      if (!activePlan || !activeItem) {
+        const workingPlans = structuredClone(state.servicePlans)
+        let plan = workingPlans.find((p) => p.id === state.activePlanId) ?? workingPlans[0] ?? null
+        if (!plan) {
+          plan = {
+            id: `plan-${Date.now()}`,
+            name: 'Service Plan',
+            dateLabel: 'Service Plan',
+            categories: [{ id: 'cat-general', name: 'General', order: 0 }],
+            items: []
+          }
+          workingPlans.push(plan)
+        }
+        const catId = plan.categories[0]?.id ?? `cat-${Date.now()}`
+        if (!plan.categories.some((c) => c.id === catId)) {
+          plan.categories.push({ id: catId, name: 'General', order: 0 })
+        }
+        const itemId = `item-${Date.now()}`
+        const item: ServiceItem = reindexSlides({
+          id: itemId,
+          title: 'Images',
+          section: catId,
+          type: 'custom',
+          accentColor: ITEM_ACCENT_COLORS[0].hex,
+          arrangements: ['Default'],
+          activeArrangement: 'Default',
+          groups: [{ id: `${itemId}-g1`, label: 'IMAGES', color: ITEM_ACCENT_COLORS[0].hex, slides: newSlides }]
+        })
+        plan.items.push(item)
+        void window.presenterAPI.saveServicePlans(workingPlans).then(() => {
+          void window.presenterAPI.setActivePlan(plan!.id).then(() => {
+            void window.presenterAPI.setActiveItem(itemId).then((next) => {
+              onStateChange(next)
+              void window.presenterAPI.setActiveMode('edit').then(onStateChange)
+            })
+          })
+        })
+      } else {
+        mutateActiveItem((item) => {
+          const groupExists = targetGroupId && item.groups.some((g) => g.id === targetGroupId)
+          if (groupExists) {
+            return {
+              ...item,
+              groups: item.groups.map((g) =>
+                g.id !== targetGroupId ? g : { ...g, slides: [...g.slides, ...newSlides] }
+              )
+            }
+          }
+          const imagesGroup = item.groups.find((g) => g.label.toUpperCase() === 'IMAGES')
+          if (imagesGroup) {
+            return {
+              ...item,
+              groups: item.groups.map((g) =>
+                g.id !== imagesGroup.id ? g : { ...g, slides: [...g.slides, ...newSlides] }
+              )
+            }
+          }
+          return {
+            ...item,
+            groups: [
+              ...item.groups,
+              {
+                id: `grp-${Date.now()}`,
+                label: 'IMAGES',
+                color: ITEM_ACCENT_COLORS[0].hex,
+                slides: newSlides
+              }
+            ]
+          }
+        })
+      }
+      showToast(`Added ${res.assets.length} image slide(s).`, 'success')
+    }
+    if (res.rejectedFiles.length > 0) {
+      showToast(`Rejected file(s): ${res.rejectedFiles.slice(0, 3).join(', ')}`, 'error')
+    }
+    if (res.warnings.length > 0) {
+      showToast(res.warnings[0], 'info')
+    }
+  }
+
+  const handleAutoSlidesCommit = (
+    nextPlans: ServicePlan[],
+    options: { newItemId?: string; newPlanId?: string; toastMessage: string }
+  ): void => {
+    void window.presenterAPI.saveServicePlans(nextPlans).then((savedState) => {
+      if (options.newPlanId && options.newPlanId !== savedState.activePlanId) {
+        void window.presenterAPI.setActivePlan(options.newPlanId).then(() => {
+          if (options.newItemId) {
+            void window.presenterAPI.setActiveItem(options.newItemId).then((next) => {
+              onStateChange(next)
+              void window.presenterAPI.setActiveMode('edit').then(onStateChange)
+            })
+          }
+        })
+      } else if (options.newItemId && options.newItemId !== savedState.activeItemId) {
+        void window.presenterAPI.setActiveItem(options.newItemId).then((next) => {
+          onStateChange(next)
+          void window.presenterAPI.setActiveMode('edit').then(onStateChange)
+        })
+      } else {
+        onStateChange(savedState)
+      }
+      showToast(options.toastMessage, 'success')
+    })
   }
 
   const handleAddSection = (label: string, color: string): void => {
@@ -767,6 +1092,8 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
         onClearLayer={(target: ClearTarget) => void window.presenterAPI.clearLayer(target).then(onStateChange)}
         onStepSlide={(dir) => void window.presenterAPI.stepSlide(dir).then(onStateChange)}
         onImportMedia={() => void handleImportMedia()}
+        onImportImageSlides={() => void handleImportImageSlides()}
+        onImportPresentation={() => setPptImportState({ open: true, targetMode: activeItem ? 'new-section' : 'new-item' })}
         onImportBible={() => void handleImportBible()}
         onExportBackup={() => void handleExportBackup()}
         onImportBackup={() => void handleStartBackupImport()}
@@ -829,11 +1156,37 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
           onApplyTransitionToGroup={handleApplyTransitionToGroup}
           onApplyTransitionToAll={handleApplyTransitionToAll}
           onAddBlankSlide={handleAddBlankSlide}
-          onAddMediaSlide={(groupId) => setMediaPickerTarget({ groupId })}
+          onAddMediaSlide={(groupId) => setMediaPickerTarget({ purpose: 'cue', groupId })}
           onChangeMediaSlide={(groupId, slideId, currentMediaId) =>
-            setMediaPickerTarget({ groupId, slideId, currentMediaId })
+            setMediaPickerTarget({ purpose: 'cue', groupId, slideId, currentMediaId })
           }
           onRemoveMediaFromSlide={handleRemoveMediaFromSlide}
+          onAttachSlideBackground={(groupId, slideId, currentMediaId) =>
+            setMediaPickerTarget({ purpose: 'slide-bg', groupId, slideId, currentMediaId })
+          }
+          onAttachSectionBackground={(groupId) =>
+            setMediaPickerTarget({ purpose: 'section-bg', groupId })
+          }
+          onUpdateSlideBackground={handleUpdateSlideBackground}
+          onApplyBackgroundToSection={handleApplyBackgroundToSection}
+          onUpdateSlideImageData={handleUpdateSlideImageData}
+          onReplaceSlideImage={(groupId, slideId) => void handleReplaceSlideImage(groupId, slideId)}
+          onMoveSlide={handleMoveSlide}
+          onDuplicateSlide={handleDuplicateSlide}
+          onImportImageSlides={(groupId, filePaths) => void handleImportImageSlides(groupId, filePaths)}
+          onOpenPresentationImport={(targetMode, targetSectionId, filePath) =>
+            setPptImportState({
+              open: true,
+              targetMode: targetMode ?? (activeItem ? 'new-section' : 'new-item'),
+              targetSectionId: targetSectionId ?? null,
+              filePath: filePath ?? null
+            })
+          }
+          onOpenAutoSlides={(initialText = '') => {
+            setAutoSlidesInitialText(initialText)
+            setAutoSlidesOpen(true)
+          }}
+          onHoverShowSlide={setHoveredShowSlide}
           onDeleteSlide={handleDeleteSlide}
           onAddSection={handleAddSection}
           onRenameSection={handleRenameSection}
@@ -842,6 +1195,10 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
           onDeleteSection={handleDeleteSection}
           onImportMedia={() => void handleImportMedia()}
           onDeleteMedia={(id) => void handleDeleteMedia(id)}
+          onToggleMediaAudioMuted={(id, audioMuted) =>
+            void window.presenterAPI.setMediaAudioMuted(id, audioMuted).then(onStateChange)
+          }
+          onTranscodeMedia={(id) => void handleTranscodeMedia(id)}
           onRestorePresets={() => void window.presenterAPI.restoreDefaultPresets().then(onStateChange)}
           onOpenTransitions={() => setTransitionsOpen(true)}
           onOpenQuickBible={(target) => {
@@ -871,6 +1228,10 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
           onSetStreamBgMode={(mode: StreamBgMode) => void window.presenterAPI.setStreamBgMode(mode).then(onStateChange)}
           onToggleProps={() => void window.presenterAPI.toggleProps().then(onStateChange)}
           onSetStageMessage={(msg) => void window.presenterAPI.setStageMessage(msg).then(onStateChange)}
+          onSetVideoAudio={(partial: Partial<VideoAudioState>) =>
+            void window.presenterAPI.setVideoAudio(partial).then(onStateChange)
+          }
+          onTranscodeMedia={(id) => void handleTranscodeMedia(id)}
           onOpenScreens={() => setScreensOpen(true)}
         />
       </div>
@@ -918,6 +1279,47 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
         onStateChange={onStateChange}
         onToast={showToast}
         onClose={() => setQuickBibleOpen(false)}
+      />
+
+      {/* Auto-Slides Modal (Full Lyrics + Auto Background Media) */}
+      <AutoSlidesModal
+        open={autoSlidesOpen}
+        state={state}
+        activePlan={activePlan}
+        activeItem={activeItem}
+        initialText={autoSlidesInitialText}
+        onClose={() => setAutoSlidesOpen(false)}
+        onImportMedia={() => void handleImportMedia()}
+        onDeleteMedia={(id) => void handleDeleteMedia(id)}
+        onCommit={handleAutoSlidesCommit}
+      />
+
+      {/* PowerPoint Presentation Import Modal */}
+      <PresentationImportModal
+        open={pptImportState.open}
+        activePlan={activePlan}
+        activeItem={activeItem}
+        initialFilePath={pptImportState.filePath}
+        initialTargetMode={pptImportState.targetMode}
+        initialSectionId={pptImportState.targetSectionId}
+        onClose={() => setPptImportState({ open: false })}
+        onComplete={(nextState, message, type) => {
+          onStateChange(nextState)
+          showToast(message, type ?? 'success')
+          void window.presenterAPI.setActiveMode('edit').then(onStateChange)
+        }}
+      />
+
+      {/* Zero-Delay Preloader for immediate next slide + debounced Show hover */}
+      <NextMediaPreloader
+        nextBackgroundLayer={state.liveState.nextSlidePreview?.backgroundLayer}
+        nextImageData={state.liveState.nextSlidePreview?.imageData}
+        hoveredBackgroundLayer={
+          hoveredShowSlide
+            ? resolveSlideBackgroundLayer(hoveredShowSlide, state.mediaLibrary, null).layer
+            : null
+        }
+        hoveredImageData={hoveredShowSlide?.kind === 'image' ? hoveredShowSlide.imageData ?? null : null}
       />
 
       {/* Add / Edit Service Item Modal */}
@@ -1059,11 +1461,16 @@ export const ControlView: React.FC<ControlViewProps> = ({ state, onStateChange }
               </div>
             </div>
 
-            {backupPreview.summary.missingMediaCount > 0 && (
+            {(backupPreview.summary.missingMediaCount > 0 ||
+              (backupPreview.summary.missingSlideAssetCount ?? 0) > 0) && (
               <div className="flex items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-2.5 text-[10.5px] text-amber-200">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>
-                  {backupPreview.summary.missingMediaCount} local media file path(s) were not found on this PC. Cues will import with a &ldquo;Missing file&rdquo; badge so you can relink them later.
+                  {backupPreview.summary.missingMediaCount > 0 &&
+                    `${backupPreview.summary.missingMediaCount} local media file path(s) were not found on this PC. `}
+                  {(backupPreview.summary.missingSlideAssetCount ?? 0) > 0 &&
+                    `${backupPreview.summary.missingSlideAssetCount} slide image asset(s) were not found locally. `}
+                  Slides will import with a &ldquo;Missing file&rdquo; badge so you can relink them later.
                 </span>
               </div>
             )}

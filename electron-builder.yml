@@ -12,6 +12,8 @@ extraResources:
     filter:
       - "*.json"
 asar: true
+asarUnpack:
+  - "node_modules/ffmpeg-static/**"
 mac:
   category: public.app-category.productivity
   target:
